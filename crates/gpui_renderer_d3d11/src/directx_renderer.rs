@@ -1021,6 +1021,9 @@ impl D3D11Renderer {
             device_name,
             driver_name,
             driver_info: driver_version,
+            backend: "DirectX 11".to_string(),
+            // DXGI's adapter flags only say whether it is software.
+            adapter_type: is_software_emulated.then(|| "software".to_string()),
         })
     }
 
