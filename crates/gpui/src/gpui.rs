@@ -556,4 +556,10 @@ pub struct GpuSpecs {
     pub driver_name: String,
     /// Driver version information, or the OS version for Metal.
     pub driver_info: String,
+    /// The graphics API the renderer uses, such as "Vulkan", "GL", "Metal" or "DirectX 11".
+    #[serde(default)]
+    pub backend: String,
+    /// The kind of adapter ("discrete", "integrated", "virtual", "software" or "other"), when known.
+    #[serde(default)]
+    pub adapter_type: Option<String>,
 }
