@@ -13,18 +13,19 @@ use crate::{
     AsyncWindowContext, AtlasKey, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds,
     BoxShadow, Capslock, ContentMask, Context, Corners, CursorHideMode, CursorStyle, Decorations,
     DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter, FileDropEvent, FocusHandle,
-    FocusId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, HitboxId, Hsla, InputHandler,
-    InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayoutId,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams, RenderImage, RenderSvgParams,
-    ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels,
-    Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
-    SubpixelSprite, Subscription, Task, TextInputConfiguration, TextInputStateChange,
-    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControls, WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
+    FocusId, FontId, FrameRateRange, Global, GlobalElementId, GlyphId, GpuSpecs, HitboxId, Hsla,
+    InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
+    Keystroke, LayoutId, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton,
+    MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams,
+    RenderImage, RenderSvgParams, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
+    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimationId,
+    StrikethroughStyle, Style, SubpixelSprite, Subscription, Task, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
+    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControls, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
+    WindowVisibility,
     app::Effect,
     arena::Arena,
     element::PathHash,
@@ -1331,6 +1332,8 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    /// The shortest time between frames the app asked for with [`Window::set_frame_rate_range`].
+    frame_rate_cap: Rc<Cell<Option<Duration>>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -1427,12 +1430,14 @@ fn minimum_frame_interval(
     thermal_frame_interval: Option<Duration>,
     thermal_state: ThermalState,
     power_mode: crate::PowerMode,
+    frame_rate_cap: Option<Duration>,
 ) -> Option<Duration> {
     if !should_throttle {
         return None;
     }
 
     [
+        frame_rate_cap,
         inactive_frame_interval.filter(|_| inactive_without_high_rate_input),
         low_power_frame_interval.filter(|_| power_mode == crate::PowerMode::LowPower),
         thermal_frame_interval.filter(|_| {
@@ -1797,6 +1802,7 @@ impl Window {
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
+        let frame_rate_cap = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
 
@@ -1962,6 +1968,7 @@ impl Window {
             let active = active.clone();
             let needs_present = needs_present.clone();
             let scene_animation_interval = scene_animation_interval.clone();
+            let frame_rate_cap = frame_rate_cap.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
@@ -2049,6 +2056,7 @@ impl Window {
                     thermal_frame_interval,
                     thermal_state,
                     power_mode,
+                    frame_rate_cap.get(),
                 );
                 let animation_frame_interval = scene_animation_interval
                     .get()
@@ -2092,6 +2100,10 @@ impl Window {
                             && animation_frame_interval == min_frame_interval
                         {
                             profiler::journal::FrameSkipReason::AnimationFrameRateLimit
+                        } else if frame_rate_cap.get().is_some()
+                            && frame_rate_cap.get() == min_frame_interval
+                        {
+                            profiler::journal::FrameSkipReason::WindowFrameRateLimit
                         } else if inactive_without_high_rate_input
                             && inactive_frame_interval == min_frame_interval
                         {
@@ -2507,6 +2519,7 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
+            frame_rate_cap,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::with_clock(handle.window_id(), clock)?,
@@ -3407,6 +3420,17 @@ impl Window {
     /// Returns the controls supported by the platform.
     pub fn window_controls(&self) -> WindowControls {
         self.platform_window.window_controls()
+    }
+
+    /// Caps how fast the window draws while something moves; `None` is the display's own rate. An idle window
+    /// draws nothing either way. GPUI defers the frames above the cap on every platform; where the platform can
+    /// pace by it (macOS), the display link also wakes at the lower rate, which is what saves the power. A range that
+    /// isn't valid (a rate that isn't positive, or a minimum above the maximum) counts as `None`.
+    pub fn set_frame_rate_range(&self, range: Option<FrameRateRange>) {
+        let range = range.filter(FrameRateRange::is_valid);
+        self.frame_rate_cap
+            .set(range.and_then(|range| range.frame_interval()));
+        self.platform_window.set_frame_rate_range(range);
     }
 
     /// Opt-in, so a window that ignores text doesn't show the drop cursor for it. Files are always accepted.
@@ -8884,13 +8908,13 @@ mod tests {
         AnyWindowHandle, AppContext as _, BackGestureEvent, BackGesturePhase, Bounds, ContentMask,
         Context, Corners, CursorStyle, DispatchPhase, DragMoveEvent, Empty, Entity,
         ExternalDragPayload, ExternalPaths, ExternalText, FileDragPaths, FileDropEvent,
-        FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement, KeyDownEvent,
-        Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-        ParentElement, Pixels, PlatformInput, Point, Render, RequestFrameOptions, ScaledPixels,
-        StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState, TouchDragEvent,
-        TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window, WindowAppearance,
-        WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::FluentBuilder as _, px,
-        size,
+        FocusHandle, FrameRateRange, InputEvent as _, InteractiveElement as _, IntoElement,
+        KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Render, RequestFrameOptions,
+        ScaledPixels, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState,
+        TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
+        WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
+        prelude::FluentBuilder as _, px, size,
     };
 
     #[gpui::test]
@@ -9862,6 +9886,7 @@ mod tests {
                     options.thermal_frame_interval,
                     ThermalState::Nominal,
                     power_mode,
+                    None,
                 ),
                 active_interval,
             );
@@ -9874,6 +9899,7 @@ mod tests {
                     options.thermal_frame_interval,
                     ThermalState::Serious,
                     power_mode,
+                    None,
                 ),
                 Some(thermal_interval),
             );
@@ -9902,6 +9928,7 @@ mod tests {
                     thermal,
                     ThermalState::Critical,
                     crate::PowerMode::LowPower,
+                    None,
                 ),
                 expected,
             );
@@ -9915,9 +9942,97 @@ mod tests {
                 long,
                 ThermalState::Critical,
                 crate::PowerMode::LowPower,
+                None,
             ),
             None,
         );
+    }
+
+    #[test]
+    fn a_frame_rate_cap_holds_a_fast_display_to_the_cap() {
+        let start = super::Instant::now();
+        let cap = FrameRateRange::up_to(30.).frame_interval();
+        let interval = super::minimum_frame_interval(
+            true,
+            false,
+            None,
+            None,
+            None,
+            ThermalState::Nominal,
+            crate::PowerMode::Unknown,
+            cap,
+        );
+        assert_eq!(interval, cap);
+
+        let mut pacer = super::FramePacer::default();
+        let drawn = (0..120)
+            .filter(|tick| {
+                let now = start + Duration::from_secs_f64(f64::from(*tick) / 120.0);
+                !pacer.should_defer(now, interval)
+            })
+            .count();
+        assert_eq!(drawn, 30, "a 120 Hz display ticks for one second");
+
+        let longer = Some(Duration::from_millis(100));
+        for (should_throttle, expected) in [(true, longer), (false, None)] {
+            assert_eq!(
+                super::minimum_frame_interval(
+                    should_throttle,
+                    true,
+                    longer,
+                    None,
+                    None,
+                    ThermalState::Nominal,
+                    crate::PowerMode::Unknown,
+                    cap,
+                ),
+                expected,
+                "the longest limit wins, and a mandatory presentation bypasses the cap"
+            );
+        }
+    }
+
+    /// The cap reaches the request-frame callback: a frame asked for right after a draw waits, an uncapped window doesn't.
+    #[gpui::test]
+    fn test_frame_rate_cap_defers_frames(cx: &mut TestAppContext) {
+        // Test mode draws during effect flushing, bypassing platform frame throttling.
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let range = Some(FrameRateRange::up_to(30.));
+        let mut draws = Vec::new();
+        for range in [range, None] {
+            let window = cx.add_window(|_, _| EmptyView);
+            let platform_window = cx.test_window(window.into());
+            platform_window.simulate_active_status_change(true);
+            window
+                .update(cx, |_, window, _| window.set_frame_rate_range(range))
+                .unwrap();
+            assert_eq!(platform_window.frame_rate_range(), range);
+
+            let start = super::Instant::now();
+            let requests = 20;
+            for _ in 0..requests {
+                window.update(cx, |_, window, _| window.refresh()).unwrap();
+                platform_window.simulate_frame_request(RequestFrameOptions::default());
+            }
+            let elapsed = start.elapsed();
+            draws.push((platform_window.draw_count(), elapsed));
+        }
+        let (capped, elapsed) = draws[0];
+        let allowed = 1 + (elapsed.as_secs_f64() * 30.).ceil() as usize;
+        assert!(
+            capped <= allowed,
+            "{capped} frames in {elapsed:?} at 30 fps"
+        );
+        assert_eq!(draws[1].0, 20, "an uncapped window draws every request");
+
+        // A range nobody can honour is no range, for the platform too.
+        let window = cx.add_window(|_, _| EmptyView);
+        window
+            .update(cx, |_, window, _| {
+                window.set_frame_rate_range(Some(FrameRateRange::up_to(0.5)))
+            })
+            .unwrap();
+        assert_eq!(cx.test_window(window.into()).frame_rate_range(), None);
     }
 
     #[test]

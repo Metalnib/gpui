@@ -1,3 +1,4 @@
+use gpui::FrameRateRange;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     rc::Retained,
@@ -6,6 +7,7 @@ use objc2::{
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes};
 pub use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CAFrameRateRange, CAFrameRateRangeDefault};
 use std::cell::{Cell, RefCell};
 
 struct DisplayLinkTargetIvars {
@@ -51,6 +53,8 @@ impl DisplayLinkTarget {
 pub struct DisplayLink {
     link: Retained<CADisplayLink>,
     target: Retained<DisplayLinkTarget>,
+    /// Kept across [`Self::recreate`], so a rebuilt link ticks at the rate the app asked for.
+    frame_rate_range: Cell<Option<FrameRateRange>>,
     invalidated: Cell<bool>,
     _main_thread: MainThreadMarker,
 }
@@ -83,10 +87,11 @@ impl DisplayLink {
         callback: impl Fn() + 'static,
     ) -> Self {
         let target = DisplayLinkTarget::new(main_thread, callback);
-        let link = Self::attach(&target, paused, create);
+        let link = Self::attach(&target, paused, None, create);
         Self {
             link,
             target,
+            frame_rate_range: Cell::new(None),
             invalidated: Cell::new(false),
             _main_thread: main_thread,
         }
@@ -95,10 +100,14 @@ impl DisplayLink {
     fn attach(
         target: &DisplayLinkTarget,
         paused: bool,
+        frame_rate_range: Option<FrameRateRange>,
         create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>,
     ) -> Retained<CADisplayLink> {
         let link = create(target, sel!(displayLinkFired:));
         link.setPaused(paused);
+        if frame_rate_range.is_some() {
+            Self::apply_frame_rate_range(&link, frame_rate_range);
+        }
         // SAFETY: `DisplayLinkTarget` is main-thread-only, so this runs on the
         // main thread, and the main run loop outlives the link.
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
@@ -113,7 +122,27 @@ impl DisplayLink {
         }
         let paused = self.is_paused();
         self.link.invalidate();
-        self.link = Self::attach(&self.target, paused, create);
+        self.link = Self::attach(&self.target, paused, self.frame_rate_range.get(), create);
+    }
+
+    /// Asks the system to tick the link at the range's rates instead of the display's own, so a capped window wakes
+    /// less often; `None` goes back to the display's rate. A rebuilt link keeps it.
+    pub fn set_preferred_frame_rate_range(&self, range: Option<FrameRateRange>) {
+        self.frame_rate_range.set(range);
+        Self::apply_frame_rate_range(&self.link, range);
+    }
+
+    fn apply_frame_rate_range(link: &CADisplayLink, range: Option<FrameRateRange>) {
+        let range = match range {
+            Some(range) => CAFrameRateRange {
+                minimum: range.minimum,
+                maximum: range.maximum,
+                preferred: range.preferred,
+            },
+            // SAFETY: an immutable constant of Core Animation, read once.
+            None => unsafe { CAFrameRateRangeDefault },
+        };
+        link.setPreferredFrameRateRange(range);
     }
 
     /// Starts delivering vsync ticks for the main display on iOS/iPadOS.
@@ -239,6 +268,11 @@ impl DisplayLinkFrames {
     /// frame demand and paused state.
     pub fn rebuild(&self, create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>) {
         self.link.borrow_mut().recreate(create);
+    }
+
+    /// See [`DisplayLink::set_preferred_frame_rate_range`].
+    pub fn set_preferred_frame_rate_range(&self, range: Option<FrameRateRange>) {
+        self.link.borrow().set_preferred_frame_rate_range(range);
     }
 
     pub fn wake(&self) {
