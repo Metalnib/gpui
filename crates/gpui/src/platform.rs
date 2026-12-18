@@ -1472,6 +1472,16 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>>;
     fn activate(&self);
+    /// Brings the window forward with a token the process that asked for it handed over
+    /// (Wayland's `XDG_ACTIVATION_TOKEN`), which a compositor honours where it refuses a plain
+    /// activation. Platforms without such tokens activate the window as usual.
+    fn activate_with_token(&self, _token: &str) {
+        self.activate();
+    }
+    /// Takes the window off screen without closing it; [`Self::show`] brings it back with its state.
+    fn hide(&self) {}
+    /// Puts back a window that [`Self::hide`] took off screen.
+    fn show(&self) {}
     /// Requests that the operating system draw attention to this window.
     fn request_attention(&self) {}
     fn is_active(&self) -> bool;
