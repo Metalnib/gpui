@@ -1668,7 +1668,7 @@ async fn inhibit_idle_sleep(reason: String, executor: BackgroundExecutor) -> Res
     let request = proxy
         .inhibit(
             None,
-            InhibitFlags::SUSPEND,
+            InhibitFlags::Suspend.into(),
             InhibitOptions::default().set_reason(reason.as_str()),
         )
         .await
