@@ -431,6 +431,16 @@ impl MetalRenderer {
             driver_info: NSProcessInfo::processInfo()
                 .operatingSystemVersionString()
                 .to_string(),
+            backend: "Metal".into(),
+            // Apple Silicon and Intel integrated GPUs share the machine's memory; discrete ones, eGPUs included, don't.
+            adapter_type: Some(
+                if self.device.hasUnifiedMemory() {
+                    "integrated"
+                } else {
+                    "discrete"
+                }
+                .into(),
+            ),
         }
     }
 

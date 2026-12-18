@@ -1130,6 +1130,8 @@ impl WgpuRenderer {
             device_name: adapter_info.name.clone(),
             driver_name: adapter_info.driver.clone(),
             driver_info: adapter_info.driver_info.clone(),
+            backend: backend_name(adapter_info.backend).to_string(),
+            adapter_type: Some(adapter_type_name(adapter_info.device_type).to_string()),
         })
     }
 
@@ -2833,6 +2835,27 @@ trait FrameQueries {
 
     /// Called right before each of the frame's render passes ends.
     fn pass_ending(&mut self, pass: &mut wgpu::RenderPass<'_>);
+}
+
+fn backend_name(backend: wgpu::Backend) -> &'static str {
+    match backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Gl => "GL",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Dx12 => "DirectX 12",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        wgpu::Backend::Noop => "none",
+    }
+}
+
+fn adapter_type_name(device_type: wgpu::DeviceType) -> &'static str {
+    match device_type {
+        wgpu::DeviceType::DiscreteGpu => "discrete",
+        wgpu::DeviceType::IntegratedGpu => "integrated",
+        wgpu::DeviceType::VirtualGpu => "virtual",
+        wgpu::DeviceType::Cpu => "software",
+        wgpu::DeviceType::Other => "other",
+    }
 }
 
 fn instance_range(range: Range<usize>) -> Range<u32> {
