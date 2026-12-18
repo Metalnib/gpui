@@ -505,6 +505,10 @@ pub trait Platform: 'static {
     fn add_recent_document(&self, _path: &Path) {}
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
+    /// Registers the answer to a quit the system starts (macOS only: Dock Quit, logout, shutdown).
+    fn on_quit_request(&self, _callback: Box<dyn FnMut() -> QuitReply>) {}
+    /// Delivers the answer to a [`QuitReply::Later`]; does nothing while none is outstanding.
+    fn reply_to_quit_request(&self, _quit: bool) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, _callback: Box<dyn FnMut()>) {}
@@ -1263,6 +1267,18 @@ impl PlatformFrameSignal {
             None
         }
     }
+}
+
+/// The answer to a quit the system started, before the app has actually quit.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+pub enum QuitReply {
+    /// Let the system carry on.
+    Now,
+    /// Refuse: the app stays running and a logout or shutdown that waits on it is cancelled.
+    Cancel,
+    /// The system waits while the app asks; [`App::reply_to_quit_request`] must follow exactly once, after the
+    /// handler has returned `Later`.
+    Later,
 }
 
 /// The application's lifecycle phase, as reported by the operating system.

@@ -11,6 +11,7 @@ mod events;
 mod keyboard;
 mod pasteboard;
 mod quick_look;
+mod quit_request;
 mod system_notifications;
 
 use gpui_renderer_metal as renderer;

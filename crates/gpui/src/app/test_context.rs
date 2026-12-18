@@ -205,6 +205,16 @@ impl TestAppContext {
         self.fn_name
     }
 
+    /// Asks the app the way macOS does when the system starts a quit, and returns its reply.
+    pub fn simulate_quit_request(&self) -> crate::QuitReply {
+        self.test_platform.simulate_quit_request()
+    }
+
+    /// Every answer the app gave through [`App::reply_to_quit_request`], oldest first.
+    pub fn quit_request_replies(&self) -> Vec<bool> {
+        self.test_platform.quit_request_replies()
+    }
+
     /// Checks whether there have been any new path prompts received by the platform.
     pub fn did_prompt_for_new_path(&self) -> bool {
         self.test_platform.did_prompt_for_new_path()
@@ -411,6 +421,12 @@ impl TestAppContext {
     #[track_caller]
     pub fn simulate_prompt_answer(&self, button: &str) {
         self.test_platform.simulate_prompt_answer(button);
+    }
+
+    /// Simulates an alert dialog going away without an answer, as when its window closes.
+    #[track_caller]
+    pub fn simulate_prompt_dismissed(&self) {
+        self.test_platform.simulate_prompt_dismissed();
     }
 
     /// Returns true if there's an alert dialog open.
@@ -1468,6 +1484,41 @@ mod tests {
         cx.update(|cx| cx.register_url_scheme("gpui-test-platform"))
             .await
             .expect("register_url_scheme should be a no-op in tests");
+    }
+
+    #[gpui::test]
+    fn test_quit_request_is_answered_by_the_handler(cx: &mut TestAppContext) {
+        use crate::QuitReply;
+
+        assert_eq!(cx.simulate_quit_request(), QuitReply::Now, "no handler");
+        let asked = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let asked = asked.clone();
+            cx.on_quit_request(move |_| {
+                asked.set(asked.get() + 1);
+                QuitReply::Later
+            })
+        });
+        assert_eq!(cx.simulate_quit_request(), QuitReply::Later);
+        assert_eq!(
+            cx.simulate_quit_request(),
+            QuitReply::Later,
+            "the handler stays"
+        );
+        assert_eq!(asked.get(), 2);
+
+        {
+            let _borrowed = cx.app.borrow_mut();
+            assert_eq!(
+                cx.simulate_quit_request(),
+                QuitReply::Now,
+                "a borrowed app is never asked"
+            );
+        }
+        assert_eq!(asked.get(), 2);
+
+        cx.update(|cx| cx.reply_to_quit_request(false));
+        assert_eq!(cx.quit_request_replies(), [false]);
     }
 
     #[gpui::test]
