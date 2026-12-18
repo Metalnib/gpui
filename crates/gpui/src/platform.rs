@@ -181,6 +181,43 @@ pub fn refresh_interval_from_hz(hertz: f64) -> Option<Duration> {
     (hertz.is_finite() && hertz > 0.0).then(|| Duration::from_secs_f64(1.0 / hertz))
 }
 
+/// The frame rates a window may draw at while something moves, in frames per second, as
+/// `CAFrameRateRange` takes them. See [`Window::set_frame_rate_range`](crate::Window::set_frame_rate_range).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameRateRange {
+    /// The lowest rate the system may drop to.
+    pub minimum: f32,
+    /// The highest rate the window draws at.
+    pub maximum: f32,
+    /// The rate the window asks for.
+    pub preferred: f32,
+}
+
+impl FrameRateRange {
+    /// At most `fps`, and never below half of it, so motion stays even.
+    pub fn up_to(fps: f32) -> Self {
+        Self {
+            minimum: (fps / 2.0).max(1.0),
+            maximum: fps,
+            preferred: fps,
+        }
+    }
+
+    /// Whether every rate is a positive number and the minimum doesn't exceed the maximum; `up_to` a rate below one
+    /// frame per second isn't.
+    pub(crate) fn is_valid(&self) -> bool {
+        [self.minimum, self.maximum, self.preferred]
+            .iter()
+            .all(|rate| rate.is_finite() && *rate > 0.0)
+            && self.minimum <= self.maximum
+    }
+
+    /// The shortest time between two frames at the highest rate; `None` when that rate isn't a positive number.
+    pub(crate) fn frame_interval(&self) -> Option<Duration> {
+        refresh_interval_from_hz(f64::from(self.maximum))
+    }
+}
+
 /// Controls whether the application participates in the system's foreground UI.
 ///
 /// Only has an effect on macOS; other platforms ignore this setting. There,
@@ -1493,6 +1530,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Off until asked, so a window that ignores text doesn't show the drop cursor for it.
     /// Only macOS implements it; other backends ignore it.
     fn set_accepts_text_drops(&self, _accept: bool) {}
+    /// Hints the display rate a capped window needs (macOS: the display link's preferred frame-rate range), so the
+    /// system wakes it less often. The cap itself is the window's: GPUI defers frames above it on every platform.
+    fn set_frame_rate_range(&self, _range: Option<FrameRateRange>) {}
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn can_start_external_drag(&self) -> bool {
         false
