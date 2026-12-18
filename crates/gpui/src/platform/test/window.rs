@@ -44,6 +44,7 @@ pub(crate) struct TestWindowState {
     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     visibility: WindowVisibility,
+    background_appearance: WindowBackgroundAppearance,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
@@ -149,6 +150,7 @@ impl TestWindow {
             input_callback: None,
             active_status_change_callback: None,
             visibility: WindowVisibility::Visible,
+            background_appearance: WindowBackgroundAppearance::Opaque,
             visibility_callback: None,
             hover_status_change_callback: None,
             resize_callback: None,
@@ -668,7 +670,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        WindowBackgroundAppearance::Opaque
+        self.0.lock().background_appearance
     }
 
     fn is_subpixel_rendering_supported(&self) -> bool {
@@ -685,7 +687,9 @@ impl PlatformWindow for TestWindow {
 
     fn set_app_id(&mut self, _app_id: &str) {}
 
-    fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {}
+    fn set_background_appearance(&self, background: WindowBackgroundAppearance) {
+        self.0.lock().background_appearance = background;
+    }
 
     #[cfg(target_os = "macos")]
     fn set_edited(&mut self, edited: bool) {

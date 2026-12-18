@@ -3468,6 +3468,11 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
+    /// The background the window draws on: what was asked for, or `Opaque` when the platform couldn't give it.
+    pub fn background_appearance(&self) -> WindowBackgroundAppearance {
+        self.platform_window.background_appearance()
+    }
+
     /// Mark the window as dirty at the platform level.
     #[cfg(target_os = "macos")]
     pub fn set_window_edited(&mut self, edited: bool) {
