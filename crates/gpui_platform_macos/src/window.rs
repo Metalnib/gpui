@@ -1576,6 +1576,27 @@ fn perform_on_main_run_loop(f: impl FnOnce() + 'static) {
     }
 }
 
+impl MacWindow {
+    /// Queued like `activate`: AppKit posts occlusion changes that call back into the window.
+    fn order_out_or_front(&self, front: bool) {
+        let lock = self.0.lock();
+        let window = lock.native_window;
+        let closed = lock.closed.clone();
+        lock.foreground_executor
+            .spawn(async move {
+                if !closed.load(Ordering::Acquire) {
+                    let window = unsafe { &*window.cast::<NSWindow>() };
+                    if front {
+                        window.orderFront(None);
+                    } else {
+                        window.orderOut(None);
+                    }
+                }
+            })
+            .detach();
+    }
+}
+
 impl PlatformWindow for MacWindow {
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.as_ref().lock().bounds()
@@ -2004,6 +2025,14 @@ impl PlatformWindow for MacWindow {
                 }
             })
             .detach();
+    }
+
+    fn hide(&self) {
+        self.order_out_or_front(false);
+    }
+
+    fn show(&self) {
+        self.order_out_or_front(true);
     }
 
     fn request_attention(&self) {
