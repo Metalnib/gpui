@@ -7539,6 +7539,23 @@ impl Window {
         self.platform_window.activate();
     }
 
+    /// Like [`Window::activate_window`], with an activation token another process handed over
+    /// (Wayland's `XDG_ACTIVATION_TOKEN`), so the compositor lets the window take focus.
+    pub fn activate_window_with_token(&self, token: &str) {
+        self.platform_window.activate_with_token(token);
+    }
+
+    /// Takes the window off screen without closing it, as a tray app does on close;
+    /// [`Window::show_window`] brings it back.
+    pub fn hide_window(&self) {
+        self.platform_window.hide();
+    }
+
+    /// Puts back a window that [`Window::hide_window`] took off screen.
+    pub fn show_window(&self) {
+        self.platform_window.show();
+    }
+
     /// Requests that the operating system draw attention to this window.
     pub fn request_attention(&self) {
         self.platform_window.request_attention();
