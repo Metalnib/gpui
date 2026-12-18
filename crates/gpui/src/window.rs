@@ -3463,6 +3463,12 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
+    /// The background the platform reports for the window, which may be only what was requested: X11 without an ARGB
+    /// visual and a failed Windows DWM call still report the request.
+    pub fn background_appearance(&self) -> WindowBackgroundAppearance {
+        self.platform_window.background_appearance()
+    }
+
     /// Mark the window as dirty at the platform level.
     #[cfg(target_os = "macos")]
     pub fn set_window_edited(&mut self, edited: bool) {
