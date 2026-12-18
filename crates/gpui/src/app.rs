@@ -59,7 +59,7 @@ use crate::{
     FocusHandle, FocusId, ForegroundExecutor, Global, KeyBinding, KeyContext, Keymap, Keystroke,
     LayoutId, Menu, MenuItem, MissingGlyph, PathPromptOptions, Pixels, Platform, PlatformDisplay,
     PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PowerMode, Priority, PromptButton,
-    PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle, Reservation,
+    PromptHandle, PromptLevel, QuitReply, Render, RenderImage, RenderablePromptHandle, Reservation,
     SharedString, Subscription, SvgRenderer, SystemNotification, SystemNotificationResponse, Task,
     TextRenderingMode, TextSystem, ThermalState, WeakFocusHandle, Window, WindowAppearance,
     WindowButtonLayout, WindowHandle, WindowId, WindowingRequest,
@@ -491,6 +491,7 @@ type MissingGlyphCallback = Box<dyn FnMut(&[MissingGlyph], &mut App) + 'static>;
 pub(crate) type KeystrokeObserver =
     Box<dyn FnMut(&KeystrokeEvent, &mut Window, &mut App) -> bool + 'static>;
 type QuitHandler = Box<dyn FnOnce(&mut App) -> LocalBoxFuture<'static, ()> + 'static>;
+type QuitRequestHandler = Box<dyn FnMut(&mut App) -> QuitReply + 'static>;
 type WindowClosedHandler = Box<dyn FnMut(&mut App, WindowId)>;
 type ReleaseListener = Box<dyn FnOnce(&mut dyn Any, &mut App) + 'static>;
 type NewEntityListener = Box<dyn FnMut(AnyEntity, &mut Option<&mut Window>, &mut App) + 'static>;
@@ -1042,6 +1043,8 @@ pub struct App {
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
     pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
     quit_observers: SingleSubscriberSet<QuitHandler>,
+    quit_request_handler: Option<QuitRequestHandler>,
+    quit_request_registered: bool,
     restart_observers: SingleSubscriberSet<Handler>,
     window_closed_observers: SingleSubscriberSet<WindowClosedHandler>,
 
@@ -1200,6 +1203,8 @@ impl App {
                 memory_warning_observers: SingleSubscriberSet::new(),
                 global_observers: SubscriberSet::new(),
                 quit_observers: SingleSubscriberSet::new(),
+                quit_request_handler: None,
+                quit_request_registered: false,
                 restart_observers: SingleSubscriberSet::new(),
                 restart_path: None,
                 restart_arguments: Vec::new(),
@@ -1494,6 +1499,40 @@ impl App {
     /// Gracefully quit the application via the platform's standard routine.
     pub fn quit(&self) {
         self.platform.quit();
+    }
+
+    /// Sets the one handler asked when the system starts a quit (macOS: Dock Quit, logout, shutdown); a quit from
+    /// [`App::quit`] is already decided and never asks. Other platforms never ask.
+    pub fn on_quit_request(&mut self, handler: impl FnMut(&mut App) -> QuitReply + 'static) {
+        self.quit_request_handler = Some(Box::new(handler));
+        // Registered with the first handler: an app that never asks pays nothing for it.
+        if std::mem::replace(&mut self.quit_request_registered, true) {
+            return;
+        }
+        self.platform.on_quit_request(Box::new({
+            let cx = self.this.clone();
+            move || {
+                let Some(cx) = cx.upgrade() else {
+                    return QuitReply::Now;
+                };
+                // A borrowed app can't be asked; a quit is never trapped.
+                let Ok(mut cx) = cx.try_borrow_mut() else {
+                    return QuitReply::Now;
+                };
+                let Some(mut handler) = cx.quit_request_handler.take() else {
+                    return QuitReply::Now;
+                };
+                let reply = cx.update(|cx| handler(cx));
+                // A handler that registered its successor keeps it.
+                cx.quit_request_handler.get_or_insert(handler);
+                reply
+            }
+        }));
+    }
+
+    /// Answers a [`QuitReply::Later`], exactly once: `true` lets the quit finish, `false` cancels it.
+    pub fn reply_to_quit_request(&self, quit: bool) {
+        self.platform.reply_to_quit_request(quit);
     }
 
     /// Switches the platform between headless and windowed modes.
