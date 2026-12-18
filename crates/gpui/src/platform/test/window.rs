@@ -2,11 +2,11 @@
 use crate::WindowControlArea;
 use crate::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId,
-    DrawOutcome, GpuSpecs, HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform,
-    PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size, TextInputConfiguration,
-    TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowInsets,
-    WindowParams, WindowVisibility,
+    DrawOutcome, FrameRateRange, GpuSpecs, HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels,
+    Platform, PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size,
+    TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowInsets, WindowParams, WindowVisibility,
     platform::test::{TestDisplay, TestPlatform},
 };
 use gpui_util::ResultExt as _;
@@ -72,6 +72,7 @@ pub(crate) struct TestWindowState {
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
     accepts_text_drops: bool,
+    frame_rate_range: Option<FrameRateRange>,
 }
 
 #[derive(Clone)]
@@ -182,6 +183,7 @@ impl TestWindow {
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
             accepts_text_drops: false,
+            frame_rate_range: None,
         })))
     }
     pub fn simulate_close(&self) {
@@ -451,6 +453,11 @@ impl TestWindow {
     /// Whether the window asked to accept dragged-in text (`Window::set_accepts_text_drops`).
     pub fn accepts_text_drops(&self) -> bool {
         self.0.lock().accepts_text_drops
+    }
+
+    /// The range the window was last given (`Window::set_frame_rate_range`); `None` is the display's rate.
+    pub fn frame_rate_range(&self) -> Option<FrameRateRange> {
+        self.0.lock().frame_rate_range
     }
 }
 
@@ -948,6 +955,10 @@ impl PlatformWindow for TestWindow {
 
     fn set_accepts_text_drops(&self, accept: bool) {
         self.0.lock().accepts_text_drops = accept;
+    }
+
+    fn set_frame_rate_range(&self, range: Option<FrameRateRange>) {
+        self.0.lock().frame_rate_range = range;
     }
 
     fn can_start_external_drag(&self) -> bool {

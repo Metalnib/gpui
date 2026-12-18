@@ -12,7 +12,7 @@ use dispatch2::DispatchQueue;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, DisplayId,
     ExternalDragPayload, ExternalPaths, ExternalText, FileDropEvent, ForegroundExecutor,
-    FrameRequestSource, KeyDownEvent, KeybindingKeystroke, Keystroke, Modifiers,
+    FrameRateRange, FrameRequestSource, KeyDownEvent, KeybindingKeystroke, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, SharedString, Size,
@@ -2607,6 +2607,13 @@ impl PlatformWindow for MacWindow {
         unsafe {
             let () = msg_send![window, unregisterDraggedTypes];
             let () = msg_send![window, registerForDraggedTypes: &*types];
+        }
+    }
+
+    fn set_frame_rate_range(&self, range: Option<FrameRateRange>) {
+        // Before macOS 14 the shared `CVDisplayLink` has no such hint; GPUI's own cap still holds there.
+        if let FrameSource::View(frames) = &self.0.lock().frame_source {
+            frames.set_preferred_frame_rate_range(range);
         }
     }
 
