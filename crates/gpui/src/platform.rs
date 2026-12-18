@@ -1537,6 +1537,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
     fn play_system_bell(&self) {}
 
+    /// Asks for server-side or client-side decorations. Only X11 and Wayland act on it; the test
+    /// window keeps the request, so a test on any OS can render client-side caption buttons.
+    fn request_decorations(&self, _decorations: WindowDecorations) {}
+
     /// Initialize the accessibility adapter with callbacks.
     fn a11y_init(&self, _callbacks: A11yCallbacks) {}
 
@@ -1714,13 +1718,6 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     );
 
     // endregion: Windows
-
-    // region: Linux and FreeBSD
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn request_decorations(&self, decorations: WindowDecorations);
-
-    // endregion: Linux and FreeBSD
 
     // region: X11
 

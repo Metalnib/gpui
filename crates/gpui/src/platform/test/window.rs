@@ -20,6 +20,7 @@ use std::{
 
 pub(crate) struct TestWindowState {
     a11y_callbacks: Option<crate::A11yCallbacks>,
+    a11y_updates: Vec<accesskit::TreeUpdate>,
     pub(crate) bounds: Bounds<Pixels>,
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
@@ -106,6 +107,21 @@ impl TestWindow {
         }
     }
 
+    /// Connects a screen reader the way the platform adapter does: the window redraws, and every
+    /// frame's tree update is kept. `false` when accessibility is forced off for the app.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn activate_a11y(&self) -> bool {
+        let has_adapter = self.0.lock().a11y_callbacks.is_some();
+        self.simulate_accessibility_activation();
+        has_adapter
+    }
+
+    /// The accessibility tree updates the window sent since [`Self::activate_a11y`], oldest first.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn a11y_tree_updates(&self) -> Vec<accesskit::TreeUpdate> {
+        self.0.lock().a11y_updates.clone()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn simulate_accessibility_activation(&self) {
         let callbacks = self.0.lock().a11y_callbacks.take();
@@ -128,6 +144,7 @@ impl TestWindow {
         };
         Self(Rc::new(Mutex::new(TestWindowState {
             a11y_callbacks: None,
+            a11y_updates: Vec::new(),
             bounds: params.window_bounds.get_bounds(),
             display,
             platform,
@@ -466,6 +483,10 @@ impl TestWindow {
 impl PlatformWindow for TestWindow {
     fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
         self.0.lock().a11y_callbacks = Some(callbacks);
+    }
+
+    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+        self.0.lock().a11y_updates.push(tree_update);
     }
 
     fn visual_viewport_bounds(&self) -> Bounds<Pixels> {
@@ -989,8 +1010,15 @@ impl PlatformWindow for TestWindow {
         self.0.lock().decorations
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn request_decorations(&self, _decorations: crate::WindowDecorations) {}
+    // A test window grants what was asked, so a test can render a client-decorated title bar on any OS.
+    fn request_decorations(&self, decorations: crate::WindowDecorations) {
+        self.0.lock().decorations = match decorations {
+            crate::WindowDecorations::Server => Decorations::Server,
+            crate::WindowDecorations::Client => Decorations::Client {
+                tiling: Default::default(),
+            },
+        };
+    }
 
     if_x11! {
         fn map_window(&mut self) -> anyhow::Result<()> {
