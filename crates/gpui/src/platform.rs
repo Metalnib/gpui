@@ -810,6 +810,10 @@ pub struct SystemNotification {
     /// Buttons offered on the notification. Platforms that cannot display
     /// action buttons show the notification without them.
     pub actions: Vec<SystemNotificationAction>,
+    /// A sound for the notification server to play, by its freedesktop sound-theme name
+    /// (`complete-download`, `message-new-instant`). Only Linux passes it on, as the `sound-name`
+    /// hint; elsewhere notifications stay silent and an application plays its own sound.
+    pub sound: Option<SharedString>,
 }
 
 /// A button offered on a [`SystemNotification`].
