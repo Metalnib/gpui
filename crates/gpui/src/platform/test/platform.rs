@@ -1,7 +1,7 @@
 use crate::{
     ActivityGuard, AnyWindowHandle, AppLifecyclePhase, ClipboardItem, CursorStyle,
     ForegroundExecutor, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformTextSystem,
-    PromptButton, SharedString, SystemNotification, SystemNotificationResponse, Task,
+    PromptButton, QuitReply, SharedString, SystemNotification, SystemNotificationResponse, Task,
     WindowAppearance, WindowId, WindowParams,
     platform::{
         HeadlessRendererFactory,
@@ -62,6 +62,8 @@ pub struct TestPlatform {
     weak: Weak<Self>,
     pub(crate) app_lifecycle_callback: RefCell<Option<Box<dyn FnMut(AppLifecyclePhase)>>>,
     pub(crate) memory_warning_callback: RefCell<Option<Box<dyn FnMut()>>>,
+    quit_request_callback: RefCell<Option<Box<dyn FnMut() -> QuitReply>>>,
+    quit_request_replies: RefCell<Vec<bool>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -232,6 +234,8 @@ impl TestPlatform {
             headless_renderer_factory,
             app_lifecycle_callback: Default::default(),
             memory_warning_callback: Default::default(),
+            quit_request_callback: Default::default(),
+            quit_request_replies: Default::default(),
         })
     }
 
@@ -294,6 +298,17 @@ impl TestPlatform {
             )
         };
         prompt.tx.send(ix).ok();
+    }
+
+    /// Drops the oldest alert as a closing window does, so its receiver resolves to an error.
+    #[cfg(any(test, feature = "test-support"))]
+    #[track_caller]
+    pub(crate) fn simulate_prompt_dismissed(&self) {
+        self.prompts
+            .borrow_mut()
+            .multiple_choice
+            .pop_front()
+            .expect("no pending multiple choice prompt");
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -423,6 +438,24 @@ impl TestPlatform {
                 }
             })
             .detach();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn simulate_quit_request(&self) -> QuitReply {
+        let callback = self.quit_request_callback.borrow_mut().take();
+        let Some(mut callback) = callback else {
+            return QuitReply::Now;
+        };
+        let reply = callback();
+        self.quit_request_callback
+            .borrow_mut()
+            .get_or_insert(callback);
+        reply
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn quit_request_replies(&self) -> Vec<bool> {
+        self.quit_request_replies.borrow().clone()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -711,6 +744,14 @@ impl Platform for TestPlatform {
     }
 
     fn on_quit(&self, _callback: Box<dyn FnMut() -> bool>) {}
+
+    fn on_quit_request(&self, callback: Box<dyn FnMut() -> QuitReply>) {
+        *self.quit_request_callback.borrow_mut() = Some(callback);
+    }
+
+    fn reply_to_quit_request(&self, quit: bool) {
+        self.quit_request_replies.borrow_mut().push(quit);
+    }
 
     fn on_reopen(&self, _callback: Box<dyn FnMut()>) {
         unimplemented!()
