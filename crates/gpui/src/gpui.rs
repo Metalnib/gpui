@@ -30,6 +30,8 @@ extern crate self as gpui;
 pub mod colors;
 pub mod prelude;
 pub mod profiler;
+/// Wall-clock marks of the first GPU context's setup, for an application's startup trace.
+pub mod startup_marks;
 
 #[macro_use]
 mod action;
