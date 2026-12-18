@@ -71,6 +71,7 @@ pub(crate) struct TestWindowState {
     decorations: Decorations,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
+    accepts_text_drops: bool,
 }
 
 #[derive(Clone)]
@@ -180,6 +181,7 @@ impl TestWindow {
             decorations: Decorations::default(),
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
+            accepts_text_drops: false,
         })))
     }
     pub fn simulate_close(&self) {
@@ -444,6 +446,11 @@ impl TestWindow {
 
     pub fn set_start_external_drag_result(&self, result: bool) {
         self.0.lock().start_external_drag_result = result;
+    }
+
+    /// Whether the window asked to accept dragged-in text (`Window::set_accepts_text_drops`).
+    pub fn accepts_text_drops(&self) -> bool {
+        self.0.lock().accepts_text_drops
     }
 }
 
@@ -937,6 +944,10 @@ impl PlatformWindow for TestWindow {
 
     fn start_window_move(&self) {
         unimplemented!()
+    }
+
+    fn set_accepts_text_drops(&self, accept: bool) {
+        self.0.lock().accepts_text_drops = accept;
     }
 
     fn can_start_external_drag(&self) -> bool {

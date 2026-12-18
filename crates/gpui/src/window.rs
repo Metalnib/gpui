@@ -3409,6 +3409,11 @@ impl Window {
         self.platform_window.window_controls()
     }
 
+    /// Opt-in, so a window that ignores text doesn't show the drop cursor for it. Files are always accepted.
+    pub fn set_accepts_text_drops(&self, accept: bool) {
+        self.platform_window.set_accepts_text_drops(accept);
+    }
+
     /// Updates the window's title at the platform level.
     pub fn set_window_title(&mut self, title: &str) {
         self.platform_window.set_title(title);
@@ -6498,6 +6503,7 @@ impl Window {
             // find nothing hovered.
             PlatformInput::FileDrop(
                 FileDropEvent::Entered { .. }
+                | FileDropEvent::TextEntered { .. }
                 | FileDropEvent::Pending { .. }
                 | FileDropEvent::Submit { .. },
             ) => InputModality::Mouse,
@@ -6569,6 +6575,15 @@ impl Window {
                 FileDropEvent::Entered { position, paths } => {
                     self.mouse_position = position;
                     cx.enter_platform_file_drag(self.handle.window_id(), position, paths);
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    })
+                }
+                FileDropEvent::TextEntered { position, text } => {
+                    self.mouse_position = position;
+                    cx.enter_platform_text_drag(self.handle.window_id(), position, text);
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
@@ -8868,10 +8883,10 @@ mod tests {
     use crate::{
         AnyWindowHandle, AppContext as _, BackGestureEvent, BackGesturePhase, Bounds, ContentMask,
         Context, Corners, CursorStyle, DispatchPhase, DragMoveEvent, Empty, Entity,
-        ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent, FocusHandle,
-        InputEvent as _, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-        LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-        Pixels, PlatformInput, Point, Render, RequestFrameOptions, ScaledPixels,
+        ExternalDragPayload, ExternalPaths, ExternalText, FileDragPaths, FileDropEvent,
+        FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement, KeyDownEvent,
+        Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        ParentElement, Pixels, PlatformInput, Point, Render, RequestFrameOptions, ScaledPixels,
         StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState, TouchDragEvent,
         TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window, WindowAppearance,
         WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::FluentBuilder as _, px,
@@ -11025,6 +11040,45 @@ mod tests {
             "failed to drop files: {update_result:?}"
         );
         assert_eq!(observed_drops.borrow().as_slice(), [dropped_path]);
+    }
+
+    /// A link dragged out of a browser carries no files: the platform sends text, and elements take it as `ExternalText`.
+    #[gpui::test]
+    fn test_external_text_drop(cx: &mut TestAppContext) {
+        struct TextDropView(Rc<RefCell<Vec<String>>>);
+
+        impl Render for TextDropView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().on_drop({
+                    let observed_drops = self.0.clone();
+                    move |text: &ExternalText, _, _| {
+                        observed_drops.borrow_mut().push(text.text().to_string())
+                    }
+                })
+            }
+        }
+
+        let observed_drops = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let observed_drops = observed_drops.clone();
+            move |_, _| TextDropView(observed_drops)
+        });
+        assert!(!cx.accepts_text_drops(), "files only until a window asks");
+        cx.update(|window, _| window.set_accepts_text_drops(true));
+        assert!(cx.accepts_text_drops());
+
+        let position = point(px(30.), px(30.));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(FileDropEvent::TextEntered {
+            position,
+            text: ExternalText("https://example.org/a.torrent".into()),
+        });
+        cx.simulate_event(FileDropEvent::Pending { position });
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert_eq!(
+            observed_drops.borrow().as_slice(),
+            ["https://example.org/a.torrent"]
+        );
     }
 
     struct FocusForwarder {

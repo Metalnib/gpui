@@ -830,6 +830,18 @@ impl ExternalPaths {
     }
 }
 
+/// Text dragged in from the platform, such as a link dragged out of a browser or a text
+/// selection from another application. Elements receive it with `on_drop::<ExternalText>`.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct ExternalText(pub crate::SharedString);
+
+impl ExternalText {
+    /// The dragged text.
+    pub fn text(&self) -> &crate::SharedString {
+        &self.0
+    }
+}
+
 /// Data offered to the platform when an internal drag leaves the window and is
 /// promoted to a native drag session.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -884,6 +896,14 @@ pub enum FileDropEvent {
         position: Point<Pixels>,
         /// The paths of the files that are being dragged.
         paths: ExternalPaths,
+    },
+    /// Text, and no files, has entered the window: a link or a text selection dragged in from
+    /// another application. It is dropped and ends like a file drag.
+    TextEntered {
+        /// The position of the mouse relative to the window.
+        position: Point<Pixels>,
+        /// The text being dragged.
+        text: ExternalText,
     },
     /// The files are being dragged over the window
     Pending {
