@@ -369,6 +369,7 @@ mod tests {
             title: "Finished".into(),
             body: "Ready for input".into(),
             actions: vec![],
+            sound: None,
         };
 
         // No service consumes commands until after every UI call has returned.
