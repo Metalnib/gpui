@@ -1081,6 +1081,11 @@ impl VisualTestContext {
         self.platform_window().accepts_text_drops()
     }
 
+    /// The range the window was last given (`Window::set_frame_rate_range`); `None` is the display's rate.
+    pub fn frame_rate_range(&mut self) -> Option<crate::FrameRateRange> {
+        self.platform_window().frame_rate_range()
+    }
+
     /// Asks the window's close handler whether the window may close.
     pub fn simulate_close(&mut self) -> bool {
         self.platform_window().simulate_should_close()
