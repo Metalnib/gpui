@@ -5,7 +5,8 @@ use crate::{
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Platform, PlatformTextSystem, Point, Render, Result, SharedString, Size,
     SystemNotification, SystemNotificationResponse, Task, TestDispatcher, TextSystem,
-    VisualContext, Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility,
+    VisualContext, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions,
+    WindowVisibility,
     app::GpuiMode,
     platform::{TestPlatform, TestWindow},
 };
@@ -501,6 +502,16 @@ impl TestAppContext {
     ) {
         self.test_window(window_handle)
             .simulate_visibility_change(visibility);
+    }
+
+    /// Simulates the system switching the window to light or dark.
+    pub fn simulate_window_appearance_change(
+        &self,
+        window_handle: AnyWindowHandle,
+        appearance: WindowAppearance,
+    ) {
+        self.test_window(window_handle)
+            .simulate_appearance_change(appearance);
     }
 
     /// Simulates the platform changing how the window is decorated.
@@ -1072,6 +1083,26 @@ impl VisualTestContext {
     /// selectors; see [`crate::InteractiveElement::debug_selector`].
     pub fn debug_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())
+    }
+
+    /// Simulates the system switching the window to light or dark.
+    pub fn simulate_appearance_change(&self, appearance: WindowAppearance) {
+        self.cx
+            .simulate_window_appearance_change(self.window, appearance);
+        self.cx.run_until_parked();
+    }
+
+    /// Connects a screen reader to the window; draw a frame after it. `false` when accessibility
+    /// is forced off for the app, so there is no adapter to connect.
+    pub fn activate_a11y(&mut self) -> bool {
+        let connected = self.test_window(self.window).activate_a11y();
+        self.background_executor.run_until_parked();
+        connected
+    }
+
+    /// The accessibility tree updates sent since [`Self::activate_a11y`], oldest first.
+    pub fn a11y_tree_updates(&mut self) -> Vec<accesskit::TreeUpdate> {
+        self.test_window(self.window).a11y_tree_updates()
     }
 
     /// Simulates a screen reader connecting to this window.
@@ -1718,5 +1749,61 @@ mod tests {
 
         let response = receiver.await.unwrap().unwrap();
         assert_eq!(response, None);
+    }
+
+    #[gpui::test]
+    fn test_window_helpers_report_the_accessibility_tree_appearance_and_decorations(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{AppContext as _, Decorations, WindowAppearance, WindowDecorations};
+
+        // Asked for in the window's options, the decorations hold from the start.
+        let opened = cx.update(|cx| {
+            cx.open_window_sync(
+                crate::WindowOptions {
+                    window_decorations: Some(WindowDecorations::Client),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| crate::EmptyView),
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            opened
+                .update(cx, |_, window, _| window.window_decorations())
+                .unwrap(),
+            Decorations::Client {
+                tiling: Default::default()
+            }
+        );
+
+        let (_, cx) = cx.add_window_view(|_, _| crate::EmptyView);
+
+        assert!(cx.a11y_tree_updates().is_empty());
+        assert!(cx.activate_a11y());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!cx.a11y_tree_updates().is_empty());
+
+        assert_eq!(
+            cx.update(|window, _| window.appearance()),
+            WindowAppearance::Light
+        );
+        cx.simulate_appearance_change(WindowAppearance::Dark);
+        assert_eq!(
+            cx.update(|window, _| window.appearance()),
+            WindowAppearance::Dark
+        );
+
+        assert_eq!(
+            cx.update(|window, _| window.window_decorations()),
+            Decorations::Server
+        );
+        cx.update(|window, _| window.request_decorations(WindowDecorations::Client));
+        assert_eq!(
+            cx.update(|window, _| window.window_decorations()),
+            Decorations::Client {
+                tiling: Default::default()
+            }
+        );
     }
 }
