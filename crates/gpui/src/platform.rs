@@ -1474,6 +1474,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         WindowControls::default()
     }
     fn start_window_move(&self) {}
+    /// Off until asked, so a window that ignores text doesn't show the drop cursor for it.
+    /// Only macOS implements it; other backends ignore it.
+    fn set_accepts_text_drops(&self, _accept: bool) {}
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn can_start_external_drag(&self) -> bool {
         false

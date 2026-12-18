@@ -1060,6 +1060,11 @@ impl VisualTestContext {
         self.background_executor.run_until_parked();
     }
 
+    /// Whether the window asked to accept dragged-in text (`Window::set_accepts_text_drops`).
+    pub fn accepts_text_drops(&mut self) -> bool {
+        self.platform_window().accepts_text_drops()
+    }
+
     /// Asks the window's close handler whether the window may close.
     pub fn simulate_close(&mut self) -> bool {
         self.platform_window().simulate_should_close()
