@@ -11,13 +11,13 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, DisplayId,
-    ExternalDragPayload, ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource,
-    KeyDownEvent, KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowParams, WindowVisibility, point,
-    px, size,
+    ExternalDragPayload, ExternalPaths, ExternalText, FileDropEvent, ForegroundExecutor,
+    FrameRequestSource, KeyDownEvent, KeybindingKeystroke, Keystroke, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, SharedString, Size,
+    SystemWindowTab, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowParams, WindowVisibility, point, px, size,
 };
 
 use core_foundation::base::{CFRelease, CFTypeRef};
@@ -43,12 +43,12 @@ use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSAppearance, NSApplication, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBeep, NSButton, NSColor, NSDragOperation, NSDraggingContext,
     NSDraggingImageComponent, NSDraggingImageComponentIconKey, NSDraggingItem,
-    NSEventModifierFlags, NSEventType, NSPasteboardWriting, NSRequestUserAttentionType, NSScreen,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement,
-    NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
-    NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeString, NSPasteboardTypeURL,
+    NSPasteboardWriting, NSRequestUserAttentionType, NSScreen, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSWindow,
+    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -2590,6 +2590,26 @@ impl PlatformWindow for MacWindow {
         }
     }
 
+    fn set_accepts_text_drops(&self, accept: bool) {
+        let window = self.0.lock().native_window;
+        let url_type = unsafe { NSPasteboardTypeURL };
+        let text_type = unsafe { NSPasteboardTypeString };
+        #[expect(
+            deprecated,
+            reason = "File-drop decoding expects a property-list array of paths; replacing NSFilenamesPboardType requires migrating both registration and decoding to file URLs"
+        )]
+        let file_type = unsafe { NSFilenamesPboardType };
+        let types = if accept {
+            NSArray::from_slice(&[file_type, url_type, text_type])
+        } else {
+            NSArray::from_slice(&[file_type])
+        };
+        unsafe {
+            let () = msg_send![window, unregisterDraggedTypes];
+            let () = msg_send![window, registerForDraggedTypes: &*types];
+        }
+    }
+
     fn can_start_external_drag(&self) -> bool {
         true
     }
@@ -4218,8 +4238,13 @@ extern "C" fn dragging_entered(
     let is_source_window = is_drag_from_this_window(this, dragging_info);
     let window_state = unsafe { get_window_state(this) };
     let position = drag_event_position(&window_state, dragging_info);
-    let paths = external_paths_from_event(dragging_info);
-    if let Some(event) = paths.map(|paths| FileDropEvent::Entered { position, paths })
+    // Files win when both are on the pasteboard.
+    let event = match external_paths_from_event(dragging_info) {
+        Some(paths) => Some(FileDropEvent::Entered { position, paths }),
+        None => external_text_from_event(dragging_info)
+            .map(|text| FileDropEvent::TextEntered { position, text }),
+    };
+    if let Some(event) = event
         && send_file_drop_event(window_state, event)
     {
         if is_source_window {
@@ -4281,6 +4306,20 @@ fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<ExternalPa
         paths.push(PathBuf::from(file.to_string()))
     }
     Some(ExternalPaths(paths))
+}
+
+/// The dragged text when no files are dragged: a URL (what browsers put on the pasteboard for a dragged link), else
+/// plain text. `None` when there is neither, or it is empty.
+fn external_text_from_event(dragging_info: *mut AnyObject) -> Option<ExternalText> {
+    let pasteboard: *mut AnyObject = unsafe { msg_send![dragging_info, draggingPasteboard] };
+    // SAFETY: AppKit hands `draggingPasteboard` back as an NSPasteboard, or nil.
+    let pasteboard = unsafe { pasteboard.cast::<NSPasteboard>().as_ref() }?;
+    // SAFETY: both are AppKit's initialized, immutable type constants.
+    let kinds = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeString] };
+    kinds.into_iter().find_map(|kind| {
+        let text = pasteboard.stringForType(kind)?.to_string();
+        (!text.is_empty()).then(|| ExternalText(text.into()))
+    })
 }
 
 extern "C" fn conclude_drag_operation(this: &AnyObject, _: Sel, _: *mut AnyObject) {
@@ -4375,7 +4414,7 @@ fn send_file_drop_event(
     file_drop_event: FileDropEvent,
 ) -> bool {
     let external_files_dragged = match file_drop_event {
-        FileDropEvent::Entered { .. } => Some(true),
+        FileDropEvent::Entered { .. } | FileDropEvent::TextEntered { .. } => Some(true),
         FileDropEvent::Exited | FileDropEvent::Ended => Some(false),
         _ => None,
     };
