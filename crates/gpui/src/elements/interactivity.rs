@@ -1503,6 +1503,18 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Set the direction this element's column or row is sorted in.
+    fn aria_sort(mut self, direction: accesskit::SortDirection) -> Self {
+        self.interactivity().aria_mut().sort_direction = Some(direction);
+        self
+    }
+
+    /// Set how assistive technology announces a change to this element's value (a live region).
+    fn aria_live(mut self, live: accesskit::Live) -> Self {
+        self.interactivity().aria_mut().live = Some(live);
+        self
+    }
+
     /// Set the numeric value for this element.
     fn aria_numeric_value(mut self, value: f64) -> Self {
         self.interactivity().aria_mut().numeric_value = Some(value);
@@ -1891,6 +1903,8 @@ pub(crate) struct AriaProperties {
     pub(crate) disabled: bool,
     pub(crate) expanded: Option<bool>,
     pub(crate) toggled: Option<accesskit::Toggled>,
+    pub(crate) sort_direction: Option<accesskit::SortDirection>,
+    pub(crate) live: Option<accesskit::Live>,
     pub(crate) numeric_value: Option<f64>,
     pub(crate) min_numeric_value: Option<f64>,
     pub(crate) max_numeric_value: Option<f64>,
@@ -3352,6 +3366,12 @@ impl AriaProperties {
         }
         if let Some(toggled) = self.toggled {
             node.set_toggled(toggled);
+        }
+        if let Some(direction) = self.sort_direction {
+            node.set_sort_direction(direction);
+        }
+        if let Some(live) = self.live {
+            node.set_live(live);
         }
         if let Some(value) = self.numeric_value {
             node.set_numeric_value(value);
@@ -5558,6 +5578,27 @@ mod tests {
         let mut reenabled_node = accesskit::Node::new(accesskit::Role::Switch);
         reenabled_element.write_a11y_info(&mut reenabled_node);
         assert!(!reenabled_node.is_disabled());
+    }
+
+    #[test]
+    fn test_aria_sort_and_live_write_their_node_properties() {
+        let element = div()
+            .id("header")
+            .role(accesskit::Role::ColumnHeader)
+            .aria_sort(accesskit::SortDirection::Descending)
+            .aria_live(accesskit::Live::Polite);
+        let mut node = accesskit::Node::new(accesskit::Role::ColumnHeader);
+        element.write_a11y_info(&mut node);
+        assert_eq!(
+            node.sort_direction(),
+            Some(accesskit::SortDirection::Descending)
+        );
+        assert_eq!(node.live(), Some(accesskit::Live::Polite));
+
+        let plain = div().id("header").role(accesskit::Role::ColumnHeader);
+        let mut node = accesskit::Node::new(accesskit::Role::ColumnHeader);
+        plain.write_a11y_info(&mut node);
+        assert_eq!((node.sort_direction(), node.live()), (None, None));
     }
 
     #[test]
