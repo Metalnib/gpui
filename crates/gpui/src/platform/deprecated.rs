@@ -125,16 +125,6 @@ impl App {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-#[doc(hidden)]
-impl Window {
-    #[deprecated(
-        since = "0.4.0",
-        note = "use this method on Linux or FreeBSD only instead"
-    )]
-    pub fn request_decorations(&self, _decorations: crate::WindowDecorations) {}
-}
-
 #[cfg(not(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland")))]
 #[doc(hidden)]
 impl Window {
