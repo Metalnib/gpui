@@ -11,6 +11,7 @@ mod graphics;
 mod keyboard;
 mod messages;
 mod platform;
+mod quit_request;
 mod system_notifications;
 mod system_settings;
 mod util;

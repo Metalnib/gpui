@@ -531,10 +531,13 @@ pub trait Platform: 'static {
     fn add_recent_document(&self, _path: &Path) {}
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
-    /// Registers the answer to a quit the system starts (macOS only: Dock Quit, logout, shutdown).
+    /// Registers the answer to a quit the system starts (macOS: Dock Quit, logout, shutdown; Windows: sign-out,
+    /// shutdown).
     fn on_quit_request(&self, _callback: Box<dyn FnMut() -> QuitReply>) {}
     /// Delivers the answer to a [`QuitReply::Later`]; does nothing while none is outstanding.
     fn reply_to_quit_request(&self, _quit: bool) {}
+    /// The text the system lists next to the app while a refused quit holds a sign-out or shutdown (Windows only).
+    fn set_quit_request_reason(&self, _reason: SharedString) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, _callback: Box<dyn FnMut()>) {}
@@ -1307,7 +1310,7 @@ pub enum QuitReply {
     /// Refuse: the app stays running and a logout or shutdown that waits on it is cancelled.
     Cancel,
     /// The system waits while the app asks; [`App::reply_to_quit_request`] must follow exactly once, after the
-    /// handler has returned `Later`.
+    /// handler has returned `Later`. Windows refuses the session at once, and a `true` reply only quits the app.
     Later,
 }
 
