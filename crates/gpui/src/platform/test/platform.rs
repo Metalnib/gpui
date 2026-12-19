@@ -60,6 +60,7 @@ pub(crate) struct TestPlatform {
     pub(crate) memory_warning_callback: RefCell<Option<Box<dyn FnMut()>>>,
     quit_request_callback: RefCell<Option<Box<dyn FnMut() -> QuitReply>>>,
     quit_request_replies: RefCell<Vec<bool>>,
+    quit_request_reason: RefCell<Option<SharedString>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -232,6 +233,7 @@ impl TestPlatform {
             memory_warning_callback: Default::default(),
             quit_request_callback: Default::default(),
             quit_request_replies: Default::default(),
+            quit_request_reason: Default::default(),
         })
     }
 
@@ -396,6 +398,11 @@ impl TestPlatform {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn quit_request_replies(&self) -> Vec<bool> {
         self.quit_request_replies.borrow().clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn quit_request_reason(&self) -> Option<SharedString> {
+        self.quit_request_reason.borrow().clone()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -691,6 +698,10 @@ impl Platform for TestPlatform {
 
     fn reply_to_quit_request(&self, quit: bool) {
         self.quit_request_replies.borrow_mut().push(quit);
+    }
+
+    fn set_quit_request_reason(&self, reason: SharedString) {
+        *self.quit_request_reason.borrow_mut() = Some(reason);
     }
 
     fn on_reopen(&self, _callback: Box<dyn FnMut()>) {

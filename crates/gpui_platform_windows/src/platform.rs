@@ -27,6 +27,7 @@ use windows::{
             Com::*,
             Ole::*,
             Power::*,
+            Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             SystemInformation::*,
             SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
@@ -49,6 +50,7 @@ use crate::messages::{
     WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WM_GPUI_REFRESH_CURSOR,
     WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
 };
+use crate::quit_request::{QuitRequests, Verdict};
 use crate::system_notifications::SystemNotificationState;
 use crate::util::{get_window_long, load_cursor, set_window_long, system_appearance};
 use crate::vsync::VSyncProvider;
@@ -111,12 +113,14 @@ struct WindowsPlatformState {
     vsync: RefCell<Option<Arc<VsyncWorker>>>,
     power_mode: Cell<PowerMode>,
     effective_power: RefCell<Option<(power::Registration, Task<()>)>>,
+    quit_requests: QuitRequests,
 }
 
 #[derive(Default)]
 struct PlatformCallbacks {
     open_urls: Cell<Option<Box<dyn FnMut(Vec<String>)>>>,
     quit: Cell<Option<Box<dyn FnMut() -> bool>>>,
+    quit_request: Cell<Option<Box<dyn FnMut() -> QuitReply>>>,
     reopen: Cell<Option<Box<dyn FnMut()>>>,
     app_menu_action: Cell<Option<Box<dyn FnMut(&dyn Action)>>>,
     keyboard_layout_change: Cell<Option<Box<dyn FnMut()>>>,
@@ -138,6 +142,7 @@ impl WindowsPlatformState {
             vsync: RefCell::new(None),
             power_mode: Cell::new(PowerMode::Unknown),
             effective_power: RefCell::new(None),
+            quit_requests: QuitRequests::default(),
         })
     }
 }
@@ -560,6 +565,8 @@ impl Platform for WindowsPlatform {
     }
 
     fn quit(&self) {
+        // Set now, not when the message posts: a query arriving in between must not ask about a quit already decided.
+        self.inner.state.quit_requests.app_started_quit();
         if self.inner.shutting_down.get() {
             return;
         }
@@ -827,6 +834,25 @@ impl Platform for WindowsPlatform {
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
         self.inner.state.callbacks.quit.set(Some(callback));
+    }
+
+    fn on_quit_request(&self, callback: Box<dyn FnMut() -> QuitReply>) {
+        self.inner.state.callbacks.quit_request.set(Some(callback));
+    }
+
+    fn reply_to_quit_request(&self, quit: bool) {
+        self.inner.clear_block_reason(self.handle);
+        if !self.inner.state.quit_requests.take_due_reply() {
+            return;
+        }
+        // Windows doesn't resume a session it was refused: a quit now leaves the user to sign out again.
+        if quit {
+            self.quit();
+        }
+    }
+
+    fn set_quit_request_reason(&self, reason: SharedString) {
+        self.inner.state.quit_requests.set_reason(&reason);
     }
 
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
@@ -1237,8 +1263,13 @@ impl WindowsPlatformInner {
             }
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(),
-            WM_QUERYENDSESSION => Some(1),
+            WM_QUERYENDSESSION => self.handle_query_end_session(handle, lparam),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
+            WM_ENDSESSION => {
+                // Someone refused the session: our reason (from a Cancel, which owes no reply) has done its job.
+                self.clear_block_reason(handle);
+                Some(0)
+            }
             _ => None,
         };
         if let Some(result) = handled {
@@ -1291,6 +1322,53 @@ impl WindowsPlatformInner {
             })
             .detach();
         Some(0)
+    }
+
+    /// `TRUE` lets the sign-out or shutdown go on. The app is asked unless the session can't wait or the app is already
+    /// quitting; a refusal registers the app's reason, if it gave one, for Windows to list next to the app.
+    fn handle_query_end_session(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        let requests = &self.state.quit_requests;
+        if !requests.asks_the_app(lparam.0 as u32) {
+            return Some(1);
+        }
+        // Taken out while it runs, so a re-entrant query is answered Allow instead of re-entering the app.
+        let Some(mut callback) = self.state.callbacks.quit_request.take() else {
+            return Some(1);
+        };
+        let reply = callback();
+        let successor = self.state.callbacks.quit_request.take();
+        self.state
+            .callbacks
+            .quit_request
+            .set(successor.or(Some(callback)));
+        match requests.answered(reply) {
+            Verdict::Allow => Some(1),
+            Verdict::Refuse => {
+                self.show_block_reason(handle);
+                Some(0)
+            }
+        }
+    }
+
+    fn show_block_reason(&self, handle: HWND) {
+        let requests = &self.state.quit_requests;
+        let Some(reason) = requests.reason() else {
+            return;
+        };
+        let reason: Vec<u16> = reason.encode_utf16().chain([0]).collect();
+        // SAFETY: `reason` is a NUL-terminated UTF-16 buffer that outlives the call, and `handle` is our own window.
+        let created =
+            unsafe { ShutdownBlockReasonCreate(handle, PCWSTR(reason.as_ptr())) }.log_err();
+        if created.is_some() {
+            requests.reason_shown();
+        }
+    }
+
+    fn clear_block_reason(&self, handle: HWND) {
+        if self.state.quit_requests.take_reason_shown() {
+            // SAFETY: `handle` is our own window, which registered the reason.
+            unsafe { ShutdownBlockReasonDestroy(handle) }.log_err();
+        }
     }
 
     fn handle_end_session(&self) -> Option<isize> {
@@ -1869,6 +1947,90 @@ mod tests {
 
         let _graphics = platform.inner.state.graphics.borrow_mut();
         assert!(platform.debug_state()["graphics_available"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_sign_out_lists_the_apps_reason_until_it_is_answered() -> anyhow::Result<()> {
+        use std::{cell::Cell, rc::Rc};
+
+        use gpui::{Platform, QuitReply};
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            System::Shutdown::ShutdownBlockReasonQuery,
+            UI::WindowsAndMessaging::{SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION},
+        };
+
+        const ENDSESSION_CLOSEAPP: isize = 1;
+
+        let platform = super::WindowsPlatform::new(true)?;
+        let handle = platform.handle;
+        let query = |flags: isize| {
+            // SAFETY: `handle` is the live platform window, on this thread.
+            unsafe { SendMessageW(handle, WM_QUERYENDSESSION, None, Some(LPARAM(flags))) }.0
+        };
+        let listed = || {
+            let mut buffer = [0u16; 128];
+            let mut length = buffer.len() as u32;
+            // SAFETY: `buffer` holds `length` UTF-16 units and outlives the call.
+            unsafe {
+                ShutdownBlockReasonQuery(handle, Some(PWSTR(buffer.as_mut_ptr())), &mut length)
+            }
+            .ok()?;
+            let end = buffer.iter().position(|unit| *unit == 0)?;
+            Some(String::from_utf16_lossy(&buffer[..end]))
+        };
+
+        assert_eq!(query(0), 1, "no handler, nothing to ask");
+
+        let asked = Rc::new(Cell::new(0));
+        let reply = Rc::new(Cell::new(QuitReply::Later));
+        platform.on_quit_request(Box::new({
+            let (asked, reply) = (asked.clone(), reply.clone());
+            move || {
+                asked.set(asked.get() + 1);
+                reply.get()
+            }
+        }));
+        assert_eq!(query(0), 0, "Later refuses the sign-out");
+        assert_eq!(
+            listed(),
+            None,
+            "the app gave no reason: Windows lists its own text"
+        );
+        platform.reply_to_quit_request(false);
+
+        platform.set_quit_request_reason("Torrents are waiting to be added".into());
+        assert_eq!(query(0), 0);
+        assert_eq!(
+            listed().as_deref(),
+            Some("Torrents are waiting to be added")
+        );
+        platform.reply_to_quit_request(false);
+        assert_eq!(listed(), None, "the reply clears the reason");
+
+        assert_eq!(query(0), 0);
+        assert!(listed().is_some());
+        // SAFETY: as above; a refused session reaches the window as `WM_ENDSESSION(FALSE)`.
+        unsafe { SendMessageW(handle, WM_ENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(
+            listed(),
+            None,
+            "a session someone else refused clears it too"
+        );
+
+        let asked_so_far = asked.get();
+        assert_eq!(query(ENDSESSION_CLOSEAPP), 1, "an installer is never asked");
+        assert_eq!(asked.get(), asked_so_far);
+
+        reply.set(QuitReply::Cancel);
+        assert_eq!(query(0), 0, "Cancel refuses too");
+        reply.set(QuitReply::Now);
+        assert_eq!(query(0), 1, "Now lets the sign-out go on");
+
+        platform.quit();
+        assert_eq!(query(0), 1, "a quit the app started is decided");
+        assert_eq!(asked.get(), asked_so_far + 2, "and not asked about again");
         Ok(())
     }
 

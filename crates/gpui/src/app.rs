@@ -1501,8 +1501,8 @@ impl App {
         self.platform.quit();
     }
 
-    /// Sets the one handler asked when the system starts a quit (macOS: Dock Quit, logout, shutdown); a quit from
-    /// [`App::quit`] is already decided and never asks. Other platforms never ask.
+    /// Sets the one handler asked when the system starts a quit (macOS: Dock Quit, logout, shutdown; Windows: sign-out,
+    /// shutdown); a quit from [`App::quit`] is already decided and never asks. Other platforms never ask.
     pub fn on_quit_request(&mut self, handler: impl FnMut(&mut App) -> QuitReply + 'static) {
         self.quit_request_handler = Some(Box::new(handler));
         // Registered with the first handler: an app that never asks pays nothing for it.
@@ -1533,6 +1533,13 @@ impl App {
     /// Answers a [`QuitReply::Later`], exactly once: `true` lets the quit finish, `false` cancels it.
     pub fn reply_to_quit_request(&self, quit: bool) {
         self.platform.reply_to_quit_request(quit);
+    }
+
+    /// Sets the text Windows lists next to the app while a refused sign-out or shutdown waits on it, in the app's own
+    /// words and language. Without one the refusal still holds and Windows lists the app with its generic text.
+    /// Other platforms ignore it.
+    pub fn set_quit_request_reason(&self, reason: impl Into<SharedString>) {
+        self.platform.set_quit_request_reason(reason.into());
     }
 
     /// Switches the platform between headless and windowed modes.
