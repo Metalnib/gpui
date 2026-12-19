@@ -1530,14 +1530,14 @@ impl App {
         }));
     }
 
-    /// Answers a [`QuitReply::Later`], exactly once: `true` lets the quit finish, `false` cancels it.
+    /// Answers a [`QuitReply::Later`], exactly once: `true` lets the quit finish, `false` cancels it. On Windows the
+    /// session is refused already, so `true` only quits the app.
     pub fn reply_to_quit_request(&self, quit: bool) {
         self.platform.reply_to_quit_request(quit);
     }
 
-    /// Sets the text Windows lists next to the app while a refused sign-out or shutdown waits on it, in the app's own
-    /// words and language. Without one the refusal still holds and Windows lists the app with its generic text.
-    /// Other platforms ignore it.
+    /// Sets the text Windows lists next to the app while it refuses a sign-out or shutdown. It is read once the handler
+    /// returns, so the handler may set it per wait; without one Windows lists the app generically. Others ignore it.
     pub fn set_quit_request_reason(&self, reason: impl Into<SharedString>) {
         self.platform.set_quit_request_reason(reason.into());
     }

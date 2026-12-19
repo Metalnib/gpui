@@ -1328,6 +1328,8 @@ impl WindowsPlatformInner {
     /// quitting; a refusal registers the app's reason, if it gave one, for Windows to list next to the app.
     fn handle_query_end_session(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let requests = &self.state.quit_requests;
+        // A Cancel's reason outlives its refusal, and a refuser may never send `WM_ENDSESSION(FALSE)`.
+        self.clear_block_reason(handle);
         if !requests.asks_the_app(lparam.0 as u32) {
             return Some(1);
         }
@@ -2027,6 +2029,7 @@ mod tests {
         assert_eq!(query(0), 0, "Cancel refuses too");
         reply.set(QuitReply::Now);
         assert_eq!(query(0), 1, "Now lets the sign-out go on");
+        assert_eq!(listed(), None, "and nothing of the Cancel's reason stays");
 
         reply.set(QuitReply::Later);
         assert_eq!(query(0), 0, "Later refuses until the app answers");

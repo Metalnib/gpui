@@ -1310,7 +1310,7 @@ pub enum QuitReply {
     /// Refuse: the app stays running and a logout or shutdown that waits on it is cancelled.
     Cancel,
     /// The system waits while the app asks; [`App::reply_to_quit_request`] must follow exactly once, after the
-    /// handler has returned `Later`.
+    /// handler has returned `Later`. Windows refuses the session at once, and a `true` reply only quits the app.
     Later,
 }
 
