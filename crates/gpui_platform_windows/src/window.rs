@@ -765,6 +765,46 @@ impl WindowsWindowInner {
             .detach();
     }
 
+    pub(crate) fn hide(self: &Rc<Self>) {
+        let this = self.clone();
+        // Queued, so a hide after `open_window` lands behind the first show; it needs `App` free like `activate` does.
+        self.resources
+            .executor
+            .spawn(async move {
+                // A window never shown has nothing to take off screen.
+                if !this.is_registered() || this.state.pending_show.get().is_some() {
+                    return;
+                }
+                // SAFETY: The target is registered on this UI thread.
+                unsafe {
+                    let _ = ShowWindow(this.hwnd, SW_HIDE);
+                }
+            })
+            .detach();
+    }
+
+    pub(crate) fn show(self: &Rc<Self>) {
+        let this = self.clone();
+        self.resources
+            .executor
+            .spawn(async move {
+                if !this.is_registered() {
+                    return;
+                }
+                if this.state.pending_show.get().is_some() {
+                    this.show_initially();
+                    return;
+                }
+                // SAFETY: The target is registered on this UI thread; `SW_SHOW` keeps the size and place it had.
+                unsafe {
+                    if !IsWindowVisible(this.hwnd).as_bool() {
+                        let _ = ShowWindow(this.hwnd, SW_SHOW);
+                    }
+                }
+            })
+            .detach();
+    }
+
     fn show_initially(&self) {
         if !self.is_registered() {
             return;
@@ -1311,6 +1351,14 @@ impl PlatformWindow for WindowsWindow {
 
     fn activate(&self) {
         self.inner.activate(Activation::Window);
+    }
+
+    fn hide(&self) {
+        self.inner.hide();
+    }
+
+    fn show(&self) {
+        self.inner.show();
     }
 
     fn request_attention(&self) {
@@ -3291,6 +3339,59 @@ mod tests {
                 }
                 cx.foreground_executor().spawn(async {}).await;
                 anyhow::ensure!(inner.state.pending_show.get().is_some());
+                Ok(())
+            },
+        )?
+    }
+
+    #[test]
+    fn a_hidden_window_comes_back_where_it_was() -> anyhow::Result<()> {
+        use super::{GetWindowRect, IsIconic, IsWindowVisible, RECT};
+        use gpui::WindowBounds;
+        use std::rc::Rc;
+
+        let _desktop = private_desktop()?;
+        let platform = Rc::new(crate::WindowsPlatform::for_window_tests()?);
+        inspect_window_on(
+            platform,
+            WindowBounds::Windowed,
+            None,
+            async move |cx, hwnd, _| {
+                let visible = || {
+                    // SAFETY: A query on the test's own HWND.
+                    unsafe { IsWindowVisible(hwnd) }.as_bool()
+                };
+                let rect = || {
+                    let mut rect = RECT::default();
+                    // SAFETY: `rect` is valid for writes.
+                    unsafe { GetWindowRect(hwnd, &mut rect) }.map(|()| rect)
+                };
+                anyhow::ensure!(!visible(), "opened hidden");
+                cx.update(|window, _| window.hide_window())?;
+                cx.foreground_executor().spawn(async {}).await;
+                anyhow::ensure!(!visible(), "a window never shown stays hidden");
+
+                cx.update(|window, _| window.show_window())?;
+                cx.foreground_executor().spawn(async {}).await;
+                anyhow::ensure!(visible(), "the first show goes through the pending one");
+                let placed = rect()?;
+
+                cx.update(|window, _| window.hide_window())?;
+                cx.foreground_executor().spawn(async {}).await;
+                // SAFETY: A query on the test's own HWND.
+                anyhow::ensure!(!visible() && !unsafe { IsIconic(hwnd) }.as_bool());
+
+                cx.update(|window, _| window.show_window())?;
+                cx.foreground_executor().spawn(async {}).await;
+                anyhow::ensure!(visible(), "shown again");
+                anyhow::ensure!(rect()? == placed, "where it was");
+
+                cx.update(|window, _| window.show_window())?;
+                cx.foreground_executor().spawn(async {}).await;
+                anyhow::ensure!(
+                    visible() && rect()? == placed,
+                    "a visible window is left alone"
+                );
                 Ok(())
             },
         )?
