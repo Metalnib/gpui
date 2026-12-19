@@ -206,7 +206,7 @@ impl TestAppContext {
         self.fn_name
     }
 
-    /// Asks the app the way macOS does when the system starts a quit, and returns its reply.
+    /// Asks the app the way macOS and Windows do when the system starts a quit, and returns its reply.
     pub fn simulate_quit_request(&self) -> crate::QuitReply {
         self.test_platform.simulate_quit_request()
     }
@@ -214,6 +214,11 @@ impl TestAppContext {
     /// Every answer the app gave through [`App::reply_to_quit_request`], oldest first.
     pub fn quit_request_replies(&self) -> Vec<bool> {
         self.test_platform.quit_request_replies()
+    }
+
+    /// The last text the app gave through [`App::set_quit_request_reason`].
+    pub fn quit_request_reason(&self) -> Option<SharedString> {
+        self.test_platform.quit_request_reason()
     }
 
     /// Checks whether there have been any new path prompts received by the platform.
@@ -1556,6 +1561,10 @@ mod tests {
 
         cx.update(|cx| cx.reply_to_quit_request(false));
         assert_eq!(cx.quit_request_replies(), [false]);
+
+        assert_eq!(cx.quit_request_reason(), None);
+        cx.update(|cx| cx.set_quit_request_reason("Waiting to be added"));
+        assert_eq!(cx.quit_request_reason(), Some("Waiting to be added".into()));
     }
 
     #[gpui::test]
