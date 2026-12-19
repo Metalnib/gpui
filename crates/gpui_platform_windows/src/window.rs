@@ -3624,6 +3624,38 @@ mod tests {
     }
 
     #[test]
+    fn a_title_bar_press_the_app_prevented_is_not_a_window_move() -> anyhow::Result<()> {
+        use gpui::DispatchEventResult;
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{HTTOP, WM_NCLBUTTONDOWN},
+        };
+
+        let handled = with_custom_title_bar(|_, hwnd, _, platform| {
+            let inner = platform.window_for_test(hwnd).unwrap();
+            let press = |area: u32, default_prevented| {
+                inner
+                    .state
+                    .callbacks
+                    .input
+                    .set(Some(Box::new(move |_| DispatchEventResult {
+                        propagate: true,
+                        default_prevented,
+                    })));
+                inner.handle_msg(hwnd, WM_NCLBUTTONDOWN, WPARAM(area as usize), LPARAM(0))
+            };
+            [
+                press(HTCAPTION, true),
+                press(HTCAPTION, false),
+                press(HTTOP, true),
+            ]
+        })?;
+        // `None` goes on to `DefWindowProc`: a move for the caption, a resize for the border.
+        assert_eq!(handled, [Some(0), None, None]);
+        Ok(())
+    }
+
+    #[test]
     fn caption_buttons_from_native_hit_tests() {
         assert_eq!(CaptionButton::from_hit(HTCAPTION), None);
         assert_eq!(CaptionButton::from_hit(HTCLOSE), Some(CaptionButton::Close));
