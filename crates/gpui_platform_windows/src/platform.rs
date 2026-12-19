@@ -2028,9 +2028,15 @@ mod tests {
         reply.set(QuitReply::Now);
         assert_eq!(query(0), 1, "Now lets the sign-out go on");
 
-        platform.quit();
-        assert_eq!(query(0), 1, "a quit the app started is decided");
-        assert_eq!(asked.get(), asked_so_far + 2, "and not asked about again");
+        reply.set(QuitReply::Later);
+        assert_eq!(query(0), 0, "Later refuses until the app answers");
+        platform.reply_to_quit_request(true);
+        assert_eq!(query(0), 1, "a reply of true decides the quit");
+        assert_eq!(
+            asked.get(),
+            asked_so_far + 3,
+            "and the app is not asked about it again"
+        );
         Ok(())
     }
 
