@@ -2444,8 +2444,13 @@ fn apply_background_appearance(
         }
     }
 
-    current.set(next);
-    match next {
+    // Below 22621 nothing draws Mica, and the renderer clears a non-opaque window to alpha 0: a black window.
+    let drawn = match next {
+        MicaBackdrop | MicaAltBackdrop if build_number < 22621 => Opaque,
+        _ => next,
+    };
+    current.set(drawn);
+    match drawn {
         Opaque => set_window_composition_attribute(hwnd, build_number, None, 0),
         Transparent => set_window_composition_attribute(hwnd, build_number, None, 2),
         Blurred => set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4),
@@ -4565,6 +4570,27 @@ mod tests {
         })?;
         assert_eq!(before?, DWMSBT_MAINWINDOW);
         assert_eq!(after?, DWMSBT_NONE);
+        Ok(())
+    }
+
+    #[test]
+    fn a_mica_request_below_build_22621_leaves_the_window_opaque() -> anyhow::Result<()> {
+        use gpui::WindowBackgroundAppearance::{
+            MicaAltBackdrop, MicaBackdrop, Opaque, Transparent,
+        };
+
+        let reported = with_custom_title_bar(|window, hwnd, _, platform| {
+            let state = &platform
+                .window_for_test(hwnd)
+                .unwrap()
+                .state
+                .background_appearance;
+            [MicaBackdrop, MicaAltBackdrop, Transparent].map(|requested| {
+                super::apply_background_appearance(hwnd, 19045, state, requested).unwrap();
+                window.background_appearance()
+            })
+        })?;
+        assert_eq!(reported, [Opaque, Opaque, Transparent]);
         Ok(())
     }
 
