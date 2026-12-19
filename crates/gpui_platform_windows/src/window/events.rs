@@ -1302,7 +1302,10 @@ impl WindowsWindowInner {
                 click_count,
                 first_mouse: false,
             });
-            let handled = !func(input).propagate;
+            let result = func(input);
+            // A button only prevents the default, and on `HTCAPTION` that starts a move whose loop eats the release.
+            let handled =
+                !result.propagate || (result.default_prevented && wparam.0 == HTCAPTION as usize);
             self.state.callbacks.input.set(Some(func));
 
             if handled {
