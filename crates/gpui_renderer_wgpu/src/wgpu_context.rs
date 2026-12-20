@@ -481,7 +481,11 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
-        Self::instance_with_backends(display, wgpu::Backends::VULKAN | wgpu::Backends::GL)
+        // `WGPU_BACKEND=gl` (or `vulkan`) narrows the choice, as in other wgpu applications.
+        Self::instance_with_backends(
+            display,
+            (wgpu::Backends::VULKAN | wgpu::Backends::GL).with_env(),
+        )
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -507,6 +511,7 @@ impl WgpuContext {
     /// adapter that selection on a `VULKAN | GL` instance would have picked:
     ///
     /// - `GPUI_DEVICE_ID` isn't set, because it can name an adapter only the GL backend lists.
+    /// - `WGPU_BACKEND` isn't set: it names the backends of the one selection there is.
     /// - The adapter is a discrete, integrated or "other" GPU. [`Self::sort_adapters`] ranks
     ///   those ahead of or level with a GL adapter, but ranks a virtual GPU behind GL's "other".
     /// - The adapter is the compositor's GPU, when the compositor's GPU is known. GL adapters
@@ -526,7 +531,7 @@ impl WgpuContext {
     where
         W: raw_window_handle::HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
-        if Self::device_id_filter().is_none() {
+        if vulkan_pass_applies(Self::device_id_filter(), wgpu::Backends::from_env()) {
             let vulkan = Self::instance_with_backends(
                 Some(Box::new(window.clone())),
                 wgpu::Backends::VULKAN,
@@ -864,6 +869,13 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
     u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
 }
 
+/// Whether to try a Vulkan-only instance first: not when `GPUI_DEVICE_ID` names a device or
+/// `WGPU_BACKEND` names the backends (a value wgpu can't read names none, so nothing is found).
+#[cfg(not(target_family = "wasm"))]
+fn vulkan_pass_applies(device_id: Option<u32>, backends_from_env: Option<wgpu::Backends>) -> bool {
+    device_id.is_none() && backends_from_env.is_none()
+}
+
 /// Whether `info`, the adapter chosen from a Vulkan-only instance, is also the one the
 /// selection in [`WgpuContext::sort_adapters`] would choose from a `VULKAN | GL` instance.
 #[cfg(not(target_family = "wasm"))]
@@ -885,7 +897,7 @@ fn vulkan_choice_is_final(
 mod tests {
     use super::{
         CompositorGpuHint, DeviceErrorState, gl_supports_instance_buffers, parse_pci_id,
-        vulkan_choice_is_final,
+        vulkan_choice_is_final, vulkan_pass_applies,
     };
 
     #[test]
@@ -975,6 +987,19 @@ mod tests {
         // GL reports no device ID, so a virtual GPU behind GL's "other" type loses to it.
         let virtual_gpu = adapter_info(wgpu::DeviceType::VirtualGpu, 0x1af4, 0x1050);
         assert!(!vulkan_choice_is_final(&virtual_gpu, None));
+    }
+
+    #[test]
+    fn the_vulkan_pass_runs_only_when_nothing_names_the_device_or_backends() {
+        assert!(vulkan_pass_applies(None, None));
+        assert!(!vulkan_pass_applies(Some(0x15bf), None));
+        assert!(!vulkan_pass_applies(None, Some(wgpu::Backends::GL)));
+        assert!(!vulkan_pass_applies(
+            None,
+            Some(wgpu::Backends::VULKAN | wgpu::Backends::GL)
+        ));
+        // `WGPU_BACKEND=nonsense` names no backend: one pass over none, as wgpu reads it.
+        assert!(!vulkan_pass_applies(None, Some(wgpu::Backends::empty())));
     }
 
     #[test]
