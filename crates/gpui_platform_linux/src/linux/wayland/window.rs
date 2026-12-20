@@ -128,6 +128,7 @@ pub(super) struct WaylandWindowState {
     requested_decorations: Option<WindowDecorations>,
     /// Unmapped by `hide`: nothing may attach a buffer until `show` and the compositor's configure.
     hidden: bool,
+    accepts_text_drops: bool,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
     maximized: bool,
@@ -697,6 +698,7 @@ impl WaylandWindowState {
             decorations: WindowDecorations::Client,
             requested_decorations: None,
             hidden: false,
+            accepts_text_drops: false,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
             maximized: false,
@@ -962,6 +964,10 @@ impl WaylandWindowStatePtr {
             state.inset(),
             state.tiling,
         )
+    }
+
+    pub(crate) fn accepts_text_drops(&self) -> bool {
+        self.state.borrow().accepts_text_drops
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
@@ -2217,6 +2223,10 @@ impl PlatformWindow for WaylandWindow {
                 f32::from(position.y) as i32,
             );
         }
+    }
+
+    fn set_accepts_text_drops(&self, accept: bool) {
+        self.borrow_mut().accepts_text_drops = accept;
     }
 
     fn start_window_move(&self) {
