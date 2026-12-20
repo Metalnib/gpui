@@ -3,7 +3,7 @@ use std::{
     ffi::c_void,
     ptr::NonNull,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use calloop::ping::Ping;
@@ -31,7 +31,9 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+use crate::linux::wayland::{
+    client::frame_retry_delay, display::WaylandDisplay, serial::SerialKind,
+};
 use crate::linux::{
     Globals, ImeInput, Output, PendingActivation, WaylandClientStatePtr, get_window,
 };
@@ -141,6 +143,8 @@ pub(super) struct WaylandWindowState {
     active: bool,
     hovered: bool,
     redraw_requested: bool,
+    /// What the frame-rate limit still waits for a frame it deferred this tick.
+    deferred_wait: Option<Duration>,
     presentation: PresentationState,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
@@ -713,6 +717,7 @@ impl WaylandWindowState {
             active: false,
             hovered: false,
             redraw_requested: false,
+            deferred_wait: None,
             presentation: PresentationState::Unpresented,
             pending_frame_callback: None,
             in_progress_window_controls: None,
@@ -1013,6 +1018,7 @@ impl WaylandWindowStatePtr {
 
     fn complete_frame(&self) {
         let mut state = self.state.borrow_mut();
+        let deferred_wait = state.deferred_wait.take();
 
         // A hidden window waits for the configure `show` brings, which starts the loop again.
         if state.hidden {
@@ -1045,7 +1051,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, frame_retry_delay(None));
             return;
         }
 
@@ -1054,7 +1060,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, frame_retry_delay(deferred_wait));
             return;
         }
 
@@ -2200,6 +2206,11 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn schedule_frame(&self) {
+        self.0.schedule_frame();
+    }
+
+    fn schedule_frame_after(&self, wait: Duration) {
+        self.borrow_mut().deferred_wait = Some(wait);
         self.0.schedule_frame();
     }
 

@@ -1398,13 +1398,14 @@ struct FramePacer {
 }
 
 impl FramePacer {
-    fn should_defer(&mut self, now: Instant, minimum_interval: Option<Duration>) -> bool {
+    /// How long a frame at `now` must wait for the limit, if it must wait at all.
+    fn defer_for(&mut self, now: Instant, minimum_interval: Option<Duration>) -> Option<Duration> {
         if let Some(interval) = minimum_interval
             && let Some(last_frame) = self.last_frame
         {
             let deadline = last_frame + interval;
             if now + FRAME_INTERVAL_TOLERANCE < deadline {
-                return true;
+                return Some(deadline - now);
             }
             // Correct small dispatch delays without shifting subsequent deadlines,
             // but bound the correction to a quarter interval. Larger delays restart
@@ -1417,7 +1418,7 @@ impl FramePacer {
         } else {
             self.last_frame = Some(now);
         }
-        false
+        None
     }
 }
 
@@ -2064,7 +2065,9 @@ impl Window {
                 let now = Instant::now();
                 // Idle display-link ticks must neither consume a frame slot nor
                 // wake a demand-driven frame source.
-                if has_frame_demand && frame_pacer.should_defer(now, min_frame_interval) {
+                if has_frame_demand
+                    && let Some(wait) = frame_pacer.defer_for(now, min_frame_interval)
+                {
                     // Don't lose a pending forced render to throttling.
                     deferred_force_render |= force_render;
                     // Deferred by throttling: ask demand-driven platforms to retry.
@@ -2078,7 +2081,7 @@ impl Window {
                             {
                                 window.window_profiler.record_frame_throttled();
                             }
-                            window.platform_window.schedule_frame();
+                            window.platform_window.schedule_frame_after(wait);
                         })
                         .with_context(|| {
                             format!(
@@ -9844,10 +9847,28 @@ mod tests {
             (Duration::from_micros(33_332), Duration::from_micros(33_333)),
         ] {
             let mut pacer = super::FramePacer::default();
-            assert!(!pacer.should_defer(start, Some(interval)));
-            assert!(pacer.should_defer(start + elapsed / 2, Some(interval)));
-            assert!(!pacer.should_defer(start + elapsed, Some(interval)));
+            assert!(pacer.defer_for(start, Some(interval)).is_none());
+            assert!(
+                pacer
+                    .defer_for(start + elapsed / 2, Some(interval))
+                    .is_some()
+            );
+            assert!(pacer.defer_for(start + elapsed, Some(interval)).is_none());
         }
+    }
+
+    #[test]
+    fn a_deferred_frame_waits_until_the_limit_allows_one() {
+        let start = super::Instant::now();
+        let interval = Duration::from_micros(16_667);
+        let mut pacer = super::FramePacer::default();
+        assert_eq!(pacer.defer_for(start, Some(interval)), None);
+        // A 120 Hz output's next tick: the remaining half, not another full interval.
+        assert_eq!(
+            pacer.defer_for(start + Duration::from_micros(8_333), Some(interval)),
+            Some(Duration::from_micros(8_334))
+        );
+        assert_eq!(pacer.defer_for(start + interval, Some(interval)), None);
     }
 
     #[test]
@@ -9855,21 +9876,41 @@ mod tests {
         let start = super::Instant::now();
         let interval = Duration::from_micros(33_333);
         let mut pacer = super::FramePacer::default();
-        assert!(!pacer.should_defer(start, Some(interval)));
+        assert!(pacer.defer_for(start, Some(interval)).is_none());
         let delayed_frame = start + interval + Duration::from_millis(5);
-        assert!(!pacer.should_defer(delayed_frame, Some(interval)));
-        assert!(pacer.should_defer(start + interval + interval / 2, Some(interval)));
-        assert!(!pacer.should_defer(start + interval * 2, Some(interval)));
+        assert!(pacer.defer_for(delayed_frame, Some(interval)).is_none());
+        assert!(
+            pacer
+                .defer_for(start + interval + interval / 2, Some(interval))
+                .is_some()
+        );
+        assert!(
+            pacer
+                .defer_for(start + interval * 2, Some(interval))
+                .is_none()
+        );
 
         // Even a stall just short of another full interval must not cause a burst.
         let after_stall = start + interval * 4 - Duration::from_millis(1);
-        assert!(!pacer.should_defer(after_stall, Some(interval)));
-        assert!(pacer.should_defer(after_stall + interval / 2, Some(interval)));
-        assert!(!pacer.should_defer(after_stall + interval, Some(interval)));
+        assert!(pacer.defer_for(after_stall, Some(interval)).is_none());
+        assert!(
+            pacer
+                .defer_for(after_stall + interval / 2, Some(interval))
+                .is_some()
+        );
+        assert!(
+            pacer
+                .defer_for(after_stall + interval, Some(interval))
+                .is_none()
+        );
         // Mandatory presentation bypasses the limit and establishes a fresh cadence.
         let mandatory_frame = after_stall + interval + Duration::from_millis(2);
-        assert!(!pacer.should_defer(mandatory_frame, None));
-        assert!(pacer.should_defer(mandatory_frame + interval / 2, Some(interval)));
+        assert!(pacer.defer_for(mandatory_frame, None).is_none());
+        assert!(
+            pacer
+                .defer_for(mandatory_frame + interval / 2, Some(interval))
+                .is_some()
+        );
     }
 
     #[test]
@@ -9988,7 +10029,7 @@ mod tests {
         let drawn = (0..120)
             .filter(|tick| {
                 let now = start + Duration::from_secs_f64(f64::from(*tick) / 120.0);
-                !pacer.should_defer(now, interval)
+                pacer.defer_for(now, interval).is_none()
             })
             .count();
         assert_eq!(drawn, 30, "a 120 Hz display ticks for one second");
