@@ -24,6 +24,8 @@ use gpui_util::{ResultExt as _, new_std_command};
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
+#[cfg(any(feature = "wayland", feature = "x11"))]
+use crate::linux::quit_request::{PortalCommand, QuitRequests, SessionEvent, watch_session};
 use crate::linux::{
     Backend, DisplayConnection, HeadlessConnection, LinuxDispatcher, PriorityQueueCalloopReceiver,
     select_backend,
@@ -35,7 +37,7 @@ use gpui::{
     Task, WindowAppearance, WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
-use gpui::{BackgroundExecutor, Pixels, Point, px};
+use gpui::{BackgroundExecutor, Pixels, Point, QuitReply, SharedString, px};
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) const SCROLL_LINES: f32 = 3.0;
@@ -63,6 +65,8 @@ pub(crate) struct PlatformHandlers {
     pub(crate) system_wake: Option<Box<dyn FnMut()>>,
     pub(crate) power_mode_change: Option<Box<dyn FnMut()>>,
     pub(crate) displays_changed: Option<Box<dyn FnMut()>>,
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    pub(crate) quit_request: Option<Box<dyn FnMut() -> QuitReply>>,
 }
 
 /// A system power change, forwarded from D-Bus to the client's event loop.
@@ -104,6 +108,11 @@ pub(crate) struct LinuxCommon {
     power_mode: PowerMode,
     #[cfg(any(feature = "wayland", feature = "x11"))]
     power_mode_listener: Option<Task<()>>,
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    quit_requests: QuitRequests,
+    /// The session monitor's inbox, once the app asks to hear of logouts.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    session_commands: Option<futures::channel::mpsc::UnboundedSender<PortalCommand>>,
     /// Runs after each foreground runnable registered by [`LinuxCommon::register_sources`].
     ///
     /// X11 uses this to handle events that a runnable's requests read into xcb's queue, where
@@ -151,6 +160,10 @@ impl LinuxCommon {
             power_mode: PowerMode::Unknown,
             #[cfg(any(feature = "wayland", feature = "x11"))]
             power_mode_listener: None,
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            quit_requests: QuitRequests::default(),
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            session_commands: None,
             after_runnable: None,
         };
 
@@ -244,6 +257,57 @@ impl LinuxCommon {
             if slot.is_none() {
                 *slot = Some(callback);
             }
+        }
+    }
+
+    /// Asks the app at `QueryEnd`, without `common` borrowed, and tells the portal, which waits a second.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn handle_session_event(common: &RefCell<Self>, event: SessionEvent) {
+        match event {
+            SessionEvent::QueryEnd => {
+                {
+                    let common = common.borrow();
+                    if common.quit_requests.release_stale() {
+                        common.tell_session(PortalCommand::Release);
+                    }
+                }
+                let asks = common.borrow().quit_requests.query_end();
+                let callback = asks
+                    .then(|| common.borrow_mut().callbacks.quit_request.take())
+                    .flatten();
+                let reply = match callback {
+                    Some(mut callback) => {
+                        let reply = callback();
+                        common
+                            .borrow_mut()
+                            .callbacks
+                            .quit_request
+                            .get_or_insert(callback);
+                        reply
+                    }
+                    None => QuitReply::Now,
+                };
+                let common = common.borrow();
+                if common.quit_requests.answered(reply) {
+                    // Read after the handler, which may word the reason for this wait.
+                    let reason = common.quit_requests.reason();
+                    common.tell_session(PortalCommand::Inhibit(reason));
+                }
+                common.tell_session(PortalCommand::Respond);
+            }
+            SessionEvent::Running => {
+                let common = common.borrow();
+                if common.quit_requests.session_running() {
+                    common.tell_session(PortalCommand::Release);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn tell_session(&self, command: PortalCommand) {
+        if let Some(commands) = &self.session_commands {
+            commands.unbounded_send(command).ok();
         }
     }
 }
@@ -385,6 +449,34 @@ impl LinuxPlatform {
 
     fn with_common<R>(&self, function: impl FnOnce(&mut LinuxCommon) -> R) -> R {
         function(&mut self.common.borrow_mut())
+    }
+
+    /// Watches the session through the portal on the background executor; its news comes back on the event loop.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn start_session_monitor(&self) {
+        let (events, inbox) = calloop::channel::channel();
+        let registered = self.loop_handle.insert_source(inbox, {
+            let common = self.common.clone();
+            move |event, _, _| {
+                if let calloop::channel::Event::Msg(event) = event {
+                    LinuxCommon::handle_session_event(&common, event);
+                }
+            }
+        });
+        if let Err(error) = registered {
+            log::error!("failed to register the session monitor: {error}");
+            return;
+        }
+        let (commands, receiver) = futures::channel::mpsc::unbounded();
+        self.with_common(|common| common.session_commands = Some(commands));
+        self.foreground_executor()
+            .background_executor()
+            .spawn(async move {
+                if let Err(error) = watch_session(events, receiver).await {
+                    log::warn!("no session monitor, so a logout won't ask the app: {error:#}");
+                }
+            })
+            .detach();
     }
 
     /// Connects to the display server `backend` in `environment`.
@@ -666,7 +758,11 @@ impl Platform for LinuxPlatform {
     }
 
     fn quit(&self) {
-        self.with_common(|common| common.signal.stop());
+        self.with_common(|common| {
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            common.quit_requests.app_started_quit();
+            common.signal.stop()
+        });
     }
 
     fn set_initial_windowing(&self, request: WindowingRequest) {
@@ -935,6 +1031,37 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| {
             common.callbacks.quit = Some(callback);
         });
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn on_quit_request(&self, callback: Box<dyn FnMut() -> QuitReply>) {
+        let first = self.with_common(|common| {
+            common.callbacks.quit_request = Some(callback);
+            common.session_commands.is_none()
+        });
+        if first {
+            self.start_session_monitor();
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn reply_to_quit_request(&self, quit: bool) {
+        let settled = self.with_common(|common| {
+            let settled = common.quit_requests.replied(quit);
+            if settled.release {
+                common.tell_session(PortalCommand::Release);
+            }
+            settled
+        });
+        // The desktop's dialog carries on with the logout once nothing holds it back.
+        if settled.quit {
+            self.quit();
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn set_quit_request_reason(&self, reason: SharedString) {
+        self.with_common(|common| common.quit_requests.set_reason(&reason));
     }
 
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
