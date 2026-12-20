@@ -196,7 +196,7 @@ pub use geometry::{
 };
 pub use gestures::{
     GestureKinds, GestureTuning, NullPlatformGestures, OngoingScroll, PlatformGestures,
-    ScrollPhysics,
+    ScrollFling, ScrollPhysics, ScrollVelocity,
 };
 pub use global::{Global, ReadGlobal, UpdateGlobal};
 pub use gpui_macros::{
