@@ -388,6 +388,7 @@ impl WgpuRenderer {
                     &config,
                     compositor_gpu,
                     false,
+                    true,
                 )?;
                 (surface, Some(context))
             }
@@ -406,7 +407,7 @@ impl WgpuRenderer {
 
         let atlas = Rc::new(WgpuAtlas::from_context(context));
 
-        Self::new_internal(
+        let renderer = Self::new_internal(
             Some(Rc::clone(&gpu_context)),
             context,
             surface,
@@ -414,7 +415,11 @@ impl WgpuRenderer {
             surface_configured,
             compositor_gpu,
             atlas,
-        )
+        )?;
+        if surface_configured {
+            gpui::startup_marks::record("gpu.renderer");
+        }
+        Ok(renderer)
     }
 
     #[cfg(target_family = "wasm")]
@@ -2283,6 +2288,7 @@ impl WgpuRenderer {
                 &config,
                 self.compositor_gpu,
                 true,
+                false,
             )?;
             *gpu_context.borrow_mut() = Some(new_context);
             surface
