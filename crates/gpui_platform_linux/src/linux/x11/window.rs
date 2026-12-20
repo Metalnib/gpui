@@ -325,6 +325,7 @@ pub(crate) struct X11WindowState {
     is_mapped: bool,
     /// Withdrawn by `hide`, until `show` maps the window again.
     withdrawn: bool,
+    accepts_text_drops: bool,
     /// The `_NET_WM_STATE` atoms `hide` saw, set again before `show` maps the window.
     shown_state: Vec<xproto::Atom>,
     hovered: bool,
@@ -880,6 +881,7 @@ impl X11WindowState {
                 visibility: WindowVisibility::Hidden,
                 is_mapped: false,
                 withdrawn: false,
+                accepts_text_drops: false,
                 shown_state: Vec::new(),
                 hovered: false,
                 redraw_requested: false,
@@ -1398,6 +1400,10 @@ impl X11WindowStatePtr {
 
     pub(crate) fn set_mapped(&self, is_mapped: bool) {
         self.state.borrow_mut().is_mapped = is_mapped;
+    }
+
+    pub(super) fn accepts_text_drops(&self) -> bool {
+        self.state.borrow().accepts_text_drops
     }
 
     pub(super) fn is_hidden_by_wm(&self) -> bool {
@@ -2029,6 +2035,10 @@ impl PlatformWindow for X11Window {
             ),
         )
         .log_err();
+    }
+
+    fn set_accepts_text_drops(&self, accept: bool) {
+        self.0.state.borrow_mut().accepts_text_drops = accept;
     }
 
     fn start_window_move(&self) {
