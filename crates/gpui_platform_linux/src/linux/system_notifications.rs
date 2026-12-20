@@ -50,6 +50,9 @@ impl SystemNotificationState {
             .summary(&notification.title)
             .body(&notification.body)
             .action(DEFAULT_ACTION, DEFAULT_ACTION);
+        if let Some(sound) = &notification.sound {
+            builder.sound_name(sound);
+        }
         let mut action_ids = FxHashMap::default();
         for (index, action) in notification.actions.iter().enumerate() {
             let transport_id = format!("gpui-action-{index}");
