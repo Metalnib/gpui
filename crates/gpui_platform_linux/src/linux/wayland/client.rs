@@ -203,6 +203,12 @@ fn set_ime_cursor_rectangle_after_done(
 /// failed-present frames, so matching the output's actual refresh rate wouldn't be observable.
 const FRAME_RETRY_INTERVAL: Duration = Duration::from_micros(16_667);
 
+/// When to retry a frame: exactly when the frame-rate limit next allows one, if it deferred the frame
+/// (an earlier wake is deferred again); the fixed interval otherwise.
+pub(super) fn frame_retry_delay(deferred_wait: Option<Duration>) -> Duration {
+    deferred_wait.unwrap_or(FRAME_RETRY_INTERVAL)
+}
+
 pub(crate) fn take_startup_activation_token_from_environment() -> Option<String> {
     let token = std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR)
         .ok()
@@ -650,27 +656,28 @@ impl WaylandClientStatePtr {
         }
     }
 
-    /// Queue a retry tick for `surface_id` one refresh interval from now. An immediate
+    /// Queue a retry tick for `surface_id` after `delay` ([`frame_retry_delay`]). An immediate
     /// retry would spin against the frame-rate throttle that deferred the draw in the
     /// first place.
-    pub(super) fn schedule_frame_retry(&self, surface_id: &ObjectId) {
+    pub(super) fn schedule_frame_retry(&self, surface_id: &ObjectId, delay: Duration) {
         let client = self.get_client();
         let state = client.borrow();
         let surface_id = surface_id.clone();
         let this = self.clone();
-        if let Err(err) = state.loop_handle.insert_source(
-            Timer::from_duration(FRAME_RETRY_INTERVAL),
-            move |deadline, _, _| {
-                let Some(client) = this.0.upgrade() else {
-                    return TimeoutAction::Drop;
-                };
-                let window = get_window(&mut client.borrow_mut(), &surface_id);
-                if let Some(window) = window {
-                    window.retry_timer_fired(deadline);
-                }
-                TimeoutAction::Drop
-            },
-        ) {
+        if let Err(err) =
+            state
+                .loop_handle
+                .insert_source(Timer::from_duration(delay), move |deadline, _, _| {
+                    let Some(client) = this.0.upgrade() else {
+                        return TimeoutAction::Drop;
+                    };
+                    let window = get_window(&mut client.borrow_mut(), &surface_id);
+                    if let Some(window) = window {
+                        window.retry_timer_fired(deadline);
+                    }
+                    TimeoutAction::Drop
+                })
+        {
             log::error!("Failed to schedule frame retry: {err}");
         }
     }
@@ -3430,6 +3437,17 @@ mod tests {
                 paths: gpui::ExternalPaths(SmallVec::from_vec(vec![PathBuf::from("/tmp/file")])),
             },
         )
+    }
+
+    #[test]
+    fn a_frame_the_limit_deferred_is_retried_when_the_limit_allows_one() {
+        // A 60 fps cap on a 120 Hz output: the remaining half interval, not another full one.
+        let half = Duration::from_micros(8_334);
+        assert_eq!(frame_retry_delay(Some(half)), half);
+        assert_eq!(frame_retry_delay(None), FRAME_RETRY_INTERVAL);
+        // A 30 fps cap wakes once, when its frame is due, not at 16.7 ms to be deferred again.
+        let thirty = Duration::from_millis(33);
+        assert_eq!(frame_retry_delay(Some(thirty)), thirty);
     }
 
     #[test]
