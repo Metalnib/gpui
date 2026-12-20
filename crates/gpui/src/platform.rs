@@ -1470,7 +1470,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn activate(&self);
     /// Brings the window forward with a token the process that asked for it handed over
     /// (Wayland's `XDG_ACTIVATION_TOKEN`), which a compositor honours where it refuses a plain
-    /// activation. Platforms without such tokens activate the window as usual.
+    /// activation. Others (X11, Windows) activate the window as usual, which focus-stealing prevention may refuse.
     fn activate_with_token(&self, _token: &str) {
         self.activate();
     }
