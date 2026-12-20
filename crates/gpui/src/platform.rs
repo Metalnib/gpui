@@ -1535,6 +1535,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     fn draw(&self, scene: &Scene) -> DrawOutcome;
     fn schedule_frame(&self) {}
+    /// Like [`Self::schedule_frame`], for a frame the frame-rate limit deferred: the limit allows one after `wait`.
+    /// Platforms that wait for the next display refresh anyway keep the default.
+    fn schedule_frame_after(&self, _wait: Duration) {
+        self.schedule_frame();
+    }
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
     fn gpu_specs(&self) -> Option<GpuSpecs>;
