@@ -128,6 +128,31 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+/// The `gpui::startup_marks` labels one adapter-selection pass records.
+#[cfg(not(target_family = "wasm"))]
+struct PassMarks {
+    instance: &'static str,
+    surface: &'static str,
+    adapters: &'static str,
+    device: &'static str,
+}
+
+#[cfg(not(target_family = "wasm"))]
+const FIRST_PASS_MARKS: PassMarks = PassMarks {
+    instance: "gpu.instance",
+    surface: "gpu.surface",
+    adapters: "gpu.adapters",
+    device: "gpu.device",
+};
+
+#[cfg(not(target_family = "wasm"))]
+const FALLBACK_PASS_MARKS: PassMarks = PassMarks {
+    instance: "gpu.fallback.instance",
+    surface: "gpu.fallback.surface",
+    adapters: "gpu.fallback.adapters",
+    device: "gpu.fallback.device",
+};
+
 impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
@@ -136,7 +161,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
+        Self::new_with_options(instance, surface, config, compositor_gpu, false, None)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -146,7 +171,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
+        Self::new_with_options(instance, surface, config, compositor_gpu, true, None)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -156,6 +181,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        adapters_mark: Option<&'static str>,
     ) -> anyhow::Result<Self> {
         let device_id_filter = Self::device_id_filter();
 
@@ -169,6 +195,7 @@ impl WgpuContext {
                 config,
                 compositor_gpu.as_ref(),
                 reject_software,
+                adapters_mark,
             ))?;
 
         Ok(Self::from_native_adapter_and_device(
@@ -520,6 +547,9 @@ impl WgpuContext {
     /// Otherwise it drops that instance and creates the `VULKAN | GL` one. `create_surface`
     /// creates the window's surface on the instance it is given, since a surface can only be
     /// used with the instance that created it.
+    ///
+    /// With `record_marks`, each step is a [`gpui::startup_marks`] mark (`gpu.*`, and
+    /// `gpu.fallback.*` for the second pass).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn new_with_surface<W>(
         window: &W,
@@ -527,18 +557,33 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        record_marks: bool,
     ) -> anyhow::Result<(wgpu::Surface<'static>, Self)>
     where
         W: raw_window_handle::HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
+        let record = gpui::startup_marks::record;
+        if record_marks {
+            record("gpu.start");
+        }
+        let mut marks = record_marks.then_some(&FIRST_PASS_MARKS);
         if vulkan_pass_applies(Self::device_id_filter(), wgpu::Backends::from_env()) {
             let vulkan = Self::instance_with_backends(
                 Some(Box::new(window.clone())),
                 wgpu::Backends::VULKAN,
             );
+            marks.inspect(|marks| record(marks.instance));
             let attempt = create_surface(&vulkan).and_then(|surface| {
-                let context =
-                    Self::new_rejecting_software(vulkan.clone(), &surface, config, compositor_gpu)?;
+                marks.inspect(|marks| record(marks.surface));
+                let context = Self::new_with_options(
+                    vulkan.clone(),
+                    &surface,
+                    config,
+                    compositor_gpu,
+                    true,
+                    marks.map(|marks| marks.adapters),
+                )?;
+                marks.inspect(|marks| record(marks.device));
                 Ok((surface, context))
             });
             match attempt {
@@ -558,15 +603,22 @@ impl WgpuContext {
                     log::info!("No hardware Vulkan adapter ({error:#}), trying every backend")
                 }
             }
+            marks = record_marks.then_some(&FALLBACK_PASS_MARKS);
         }
 
         let instance = Self::instance(Some(Box::new(window.clone())));
+        marks.inspect(|marks| record(marks.instance));
         let surface = create_surface(&instance)?;
-        let context = if reject_software {
-            Self::new_rejecting_software(instance, &surface, config, compositor_gpu)?
-        } else {
-            Self::new(instance, &surface, config, compositor_gpu)?
-        };
+        marks.inspect(|marks| record(marks.surface));
+        let context = Self::new_with_options(
+            instance,
+            &surface,
+            config,
+            compositor_gpu,
+            reject_software,
+            marks.map(|marks| marks.adapters),
+        )?;
+        marks.inspect(|marks| record(marks.device));
         Ok((surface, context))
     }
 
@@ -598,6 +650,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<&CompositorGpuHint>,
         reject_software: bool,
+        adapters_mark: Option<&'static str>,
     ) -> anyhow::Result<(
         wgpu::Adapter,
         wgpu::Device,
@@ -616,6 +669,9 @@ impl WgpuContext {
         }
 
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
+        if let Some(label) = adapters_mark {
+            gpui::startup_marks::record(label);
+        }
 
         // Log all available adapters (in sorted order)
         log::info!("Found {} GPU adapter(s):", adapters.len());
