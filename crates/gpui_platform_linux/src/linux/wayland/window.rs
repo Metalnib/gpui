@@ -124,6 +124,10 @@ pub(super) struct WaylandWindowState {
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
+    /// The mode the app asked for, sent again when a hidden toplevel is mapped anew.
+    requested_decorations: Option<WindowDecorations>,
+    /// Unmapped by `hide`: nothing may attach a buffer until `show` and the compositor's configure.
+    hidden: bool,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
     maximized: bool,
@@ -276,7 +280,9 @@ impl WaylandSurfaceState {
             toplevel.set_app_id(app_id.clone());
         }
 
-        let xdg_parent = parent.as_ref().and_then(|w| w.toplevel());
+        let xdg_parent = (params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog)
+            .then(|| parent.as_ref().and_then(|w| w.toplevel()))
+            .flatten();
 
         if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
             toplevel.set_parent(xdg_parent.as_ref());
@@ -298,8 +304,11 @@ impl WaylandSurfaceState {
             None
         };
 
-        if let Some(size) = params.window_min_size {
-            toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
+        let min_size = params
+            .window_min_size
+            .map(|size| (f32::from(size.width) as i32, f32::from(size.height) as i32));
+        if let Some((width, height)) = min_size {
+            toplevel.set_min_size(width, height);
         }
 
         // Attempt to set up window decorations based on the requested configuration
@@ -315,6 +324,8 @@ impl WaylandSurfaceState {
             toplevel,
             decoration,
             dialog,
+            parent: xdg_parent,
+            min_size,
         }))
     }
 }
@@ -324,6 +335,9 @@ pub(super) struct WaylandXdgSurfaceState {
     toplevel: xdg_toplevel::XdgToplevel,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     dialog: Option<XdgDialogV1>,
+    /// Kept with the minimum size to set again when a hidden toplevel is mapped anew.
+    parent: Option<xdg_toplevel::XdgToplevel>,
+    min_size: Option<(i32, i32)>,
 }
 
 pub(super) struct WaylandLayerSurfaceState {
@@ -570,6 +584,7 @@ impl WaylandSurfaceState {
                 toplevel,
                 decoration: _decoration,
                 dialog,
+                ..
             }) => {
                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
                 if let Some(dialog) = dialog {
@@ -680,6 +695,8 @@ impl WaylandWindowState {
             scale: 1.0,
             input_handler: None,
             decorations: WindowDecorations::Client,
+            requested_decorations: None,
+            hidden: false,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
             maximized: false,
@@ -990,6 +1007,12 @@ impl WaylandWindowStatePtr {
 
     fn complete_frame(&self) {
         let mut state = self.state.borrow_mut();
+
+        // A hidden window waits for the configure `show` brings, which starts the loop again.
+        if state.hidden {
+            self.frame_loop.set(FrameLoop::Unconfigured);
+            return;
+        }
 
         let frame_loop = self.frame_loop.get();
         if frame_loop == FrameLoop::AwaitingCallback {
@@ -1882,6 +1905,84 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn activate_with_token(&self, token: &str) {
+        let state = self.borrow();
+        if let Some(activation) = &state.globals.activation {
+            activation.activate(token.to_owned(), &state.surface);
+        } else {
+            drop(state);
+            self.activate();
+        }
+    }
+
+    fn hide(&self) {
+        let mut state = self.borrow_mut();
+        if state.hidden || state.surface_state.toplevel().is_none() {
+            return;
+        }
+        state.hidden = true;
+        state.pending_frame_callback = None;
+        // A null buffer unmaps an xdg_toplevel; it stays unconfigured until mapped again.
+        state.surface.attach(None, 0, 0);
+        state.surface.commit();
+        let was_visible = state.visibility.is_visible();
+        state.visibility = WindowVisibility::Hidden;
+        let executor = state.globals.executor.clone();
+        drop(state);
+        self.0.frame_loop.set(FrameLoop::Unconfigured);
+        if was_visible {
+            // From the event loop: hide runs inside the window's own update, where GPUI's handler can't take it.
+            let window = self.0.clone();
+            executor
+                .spawn(async move {
+                    if window.state.borrow().visibility == WindowVisibility::Hidden {
+                        window.report_visibility(WindowVisibility::Hidden);
+                    }
+                })
+                .detach();
+        }
+    }
+
+    fn show(&self) {
+        let mut state = self.borrow_mut();
+        if !state.hidden {
+            return;
+        }
+        state.hidden = false;
+        // The first frame after the configure maps the surface, so it must reach the screen.
+        state.redraw_requested = true;
+        state.presentation = PresentationState::Unpresented;
+        // Unmapping discarded the toplevel's attributes (xdg-shell), so they go again before the initial commit.
+        if let WaylandSurfaceState::Xdg(xdg) = &state.surface_state {
+            if !state.title.is_empty() {
+                xdg.toplevel.set_title(state.title.clone());
+            }
+            if let Some(app_id) = &state.app_id {
+                xdg.toplevel.set_app_id(app_id.clone());
+            }
+            if xdg.parent.is_some() {
+                xdg.toplevel.set_parent(xdg.parent.as_ref());
+            }
+            if let Some((width, height)) = xdg.min_size {
+                xdg.toplevel.set_min_size(width, height);
+            }
+            if let Some(renderer) = &state.renderer {
+                let max = renderer.max_texture_size() as i32;
+                xdg.toplevel.set_max_size(max, max);
+            }
+            if state.maximized {
+                xdg.toplevel.set_maximized();
+            }
+            if state.fullscreen {
+                xdg.toplevel.set_fullscreen(None);
+            }
+            if let (Some(decoration), Some(mode)) = (&xdg.decoration, state.requested_decorations) {
+                decoration.set_mode(mode.to_xdg());
+            }
+        }
+        state.surface.commit();
+    }
+
     fn request_attention(&self) {
         let state = self.borrow();
         if state.active {
@@ -2042,6 +2143,10 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        // A buffer would map the surface again; the scene waits for `show`.
+        if state.hidden {
+            return gpui::DrawOutcome::Deferred;
+        }
         let Some(renderer) = &mut state.renderer else {
             return gpui::DrawOutcome::Presented;
         };
@@ -2210,6 +2315,7 @@ impl PlatformWindow for WaylandWindow {
         match state.surface_state.decoration().as_ref() {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
+                state.requested_decorations = Some(decorations);
                 state.decorations = decorations;
                 update_window(state);
             }
