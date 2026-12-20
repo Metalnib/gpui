@@ -1502,7 +1502,8 @@ impl App {
     }
 
     /// Sets the one handler asked when the system starts a quit (macOS: Dock Quit, logout, shutdown; Windows: sign-out,
-    /// shutdown); a quit from [`App::quit`] is already decided and never asks. Other platforms never ask.
+    /// shutdown; Linux: a logout or shutdown, through the XDG Inhibit portal); a quit from [`App::quit`] is already
+    /// decided and never asks. Other platforms never ask.
     pub fn on_quit_request(&mut self, handler: impl FnMut(&mut App) -> QuitReply + 'static) {
         self.quit_request_handler = Some(Box::new(handler));
         // Registered with the first handler: an app that never asks pays nothing for it.
@@ -1531,13 +1532,15 @@ impl App {
     }
 
     /// Answers a [`QuitReply::Later`], exactly once: `true` lets the quit finish, `false` cancels it. On Windows the
-    /// session is refused already, so `true` only quits the app.
+    /// session is refused already, so `true` only quits the app. On Linux the logout waits for the reply, and `false`
+    /// keeps holding it back while the desktop's end-session dialog is open.
     pub fn reply_to_quit_request(&self, quit: bool) {
         self.platform.reply_to_quit_request(quit);
     }
 
-    /// Sets the text Windows lists next to the app while it refuses a sign-out or shutdown. It is read once the handler
-    /// returns, so the handler may set it per wait; without one Windows lists the app generically. Others ignore it.
+    /// Sets the text the system lists next to the app while it refuses a sign-out or shutdown (Windows, and Linux's
+    /// end-session dialog). It is read once the handler returns, so the handler may set it per wait; without one the
+    /// app is listed generically. macOS ignores it.
     pub fn set_quit_request_reason(&self, reason: impl Into<SharedString>) {
         self.platform.set_quit_request_reason(reason.into());
     }
