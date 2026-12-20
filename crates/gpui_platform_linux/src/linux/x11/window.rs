@@ -2022,6 +2022,8 @@ impl PlatformWindow for X11Window {
             }
 
             inner.redraw_requested = true;
+            // Demand, or the refresh loop parks with the redraw pending; `schedule` doesn't touch `state`.
+            self.0.frame_demand.schedule();
             return gpui::DrawOutcome::Presented;
         }
 
@@ -2029,6 +2031,7 @@ impl PlatformWindow for X11Window {
 
         if renderer.needs_redraw() {
             inner.redraw_requested = true;
+            self.0.frame_demand.schedule();
         }
         gpui::DrawOutcome::Presented
     }
