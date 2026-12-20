@@ -1534,7 +1534,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn start_window_move(&self) {}
     /// Off until asked, so a window that ignores text doesn't show the drop cursor for it.
-    /// Only macOS implements it; other backends ignore it.
+    /// macOS, X11 and Wayland implement it; Windows ignores it.
     fn set_accepts_text_drops(&self, _accept: bool) {}
     /// Hints the display rate a capped window needs (macOS: the display link's preferred frame-rate range), so the
     /// system wakes it less often. The cap itself is the window's: GPUI defers frames above it on every platform.
