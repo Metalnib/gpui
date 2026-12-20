@@ -19,6 +19,8 @@ pub(crate) enum SessionEvent {
     QueryEnd,
     /// The logout was cancelled, or never started.
     Running,
+    /// The session is ending, whatever the app answered.
+    Ending,
 }
 
 /// What the main loop asks of the portal, in order.
@@ -89,8 +91,10 @@ impl QuitRequests {
             return Settled::default();
         }
         if quit {
+            // No release first: the exit drops the bus connection, and the portal closes the inhibition then.
+            self.inhibited.set(false);
             return Settled {
-                release: self.inhibited.take(),
+                release: false,
                 quit: true,
             };
         }
@@ -98,6 +102,11 @@ impl QuitRequests {
             release: self.release_if_settled(),
             quit: false,
         }
+    }
+
+    /// `Ending`: whether the app must quit, so its quit hooks run before the session goes, even with a `Later` open.
+    pub(crate) fn session_ending(&self) -> bool {
+        !self.app_started.get()
     }
 
     /// The app's text for the next inhibition; a blank text is none.
@@ -139,7 +148,7 @@ pub(crate) async fn watch_session(
                 let event = match state.session_state() {
                     SessionState::QueryEnd => SessionEvent::QueryEnd,
                     SessionState::Running => SessionEvent::Running,
-                    SessionState::Ending => continue,
+                    SessionState::Ending => SessionEvent::Ending,
                 };
                 if events.send(event).is_err() {
                     return Ok(());
@@ -231,10 +240,12 @@ mod tests {
         assert_eq!(
             quit.replied(true),
             Settled {
-                release: true,
+                release: false,
                 quit: true
-            }
+            },
+            "the exit releases it"
         );
+        assert!(quit.session_ending(), "an ending session quits the app");
         assert_eq!(
             quit.replied(true),
             Settled::default(),

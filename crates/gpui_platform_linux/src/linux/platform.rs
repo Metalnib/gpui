@@ -301,6 +301,13 @@ impl LinuxCommon {
                     common.tell_session(PortalCommand::Release);
                 }
             }
+            SessionEvent::Ending => {
+                let common = common.borrow();
+                if common.quit_requests.session_ending() {
+                    common.quit_requests.app_started_quit();
+                    common.signal.stop();
+                }
+            }
         }
     }
 
