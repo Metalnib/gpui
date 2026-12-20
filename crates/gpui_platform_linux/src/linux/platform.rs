@@ -132,7 +132,9 @@ impl LinuxCommon {
         let (power_sender, power_receiver) = calloop::channel::channel();
 
         let text_system = Arc::new(cfg_select! {
-            any(feature = "wayland", feature = "x11") => LinuxTextSystem::new("IBM Plex Sans"),
+            any(feature = "wayland", feature = "x11") => {
+                LinuxTextSystem::new_with_system_fonts_in_background("IBM Plex Sans")
+            }
             _ => LinuxTextSystem::new(),
         });
 
