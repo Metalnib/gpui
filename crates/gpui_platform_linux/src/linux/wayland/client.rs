@@ -23,6 +23,7 @@ use calloop_wayland_source::WaylandSource;
 use filedescriptor::Pipe;
 use gpui_util::{ResultExt as _, collections::FxHashMap};
 use http_client::Url;
+use smallvec::SmallVec;
 use wayland_backend::client::ObjectId;
 use wayland_backend::protocol::WEnum;
 use wayland_client::event_created_child;
@@ -99,6 +100,7 @@ use crate::linux::{
             ALLOWED_TEXT_MIME_TYPES, Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES,
         },
         cursor::Cursor,
+        kinetic::{COAST_TICK, FingerScroll},
         serial::{ActivationContext, Serial, SerialKind, SerialTracker},
         to_shape,
         window::WaylandWindow,
@@ -107,12 +109,12 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
-    FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
-    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    FileDragPaths, FileDropEvent, ForegroundExecutor, GestureTuning, GraphicalEnvironment,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels,
+    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow,
+    Point, ScrollDelta, ScrollEvent, ScrollFling, ScrollSource, SharedString, Size, TouchPhase,
+    WindowButtonLayout, WindowKind, WindowParams, point, px, size,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -406,6 +408,10 @@ pub(crate) struct WaylandClientState {
     pub(super) modifiers: Modifiers,
     pub(super) capslock: Capslock,
     axis_source: AxisSource,
+    finger_scroll: Option<FingerScroll>,
+    /// The coast after a touchpad fling; a timer steps it while its id is current.
+    coast: Option<Coast>,
+    coasts_started: u64,
     pub(super) mouse_location: Option<Point<Pixels>>,
     continuous_scroll_delta: Option<Point<Pixels>>,
     discrete_scroll_delta: Option<Point<f32>>,
@@ -830,6 +836,15 @@ impl WaylandClientStatePtr {
         let client = self.get_client();
         let mut state = client.borrow_mut();
         let closed_window = state.windows.remove(surface_id).unwrap();
+        // A coast left running would feed scroll events to the closed window.
+        if state
+            .coast
+            .as_ref()
+            .is_some_and(|coast| coast.window.ptr_eq(&closed_window))
+        {
+            state.coast = None;
+            state.finger_scroll = None;
+        }
         if let Some(window) = state.mouse_focused_window.take()
             && !window.ptr_eq(&closed_window)
         {
@@ -1143,6 +1158,9 @@ impl WaylandConnection {
             capslock: Capslock { on: false },
             scroll_event_received: false,
             axis_source: AxisSource::Wheel,
+            finger_scroll: None,
+            coast: None,
+            coasts_started: 0,
             mouse_location: None,
             continuous_scroll_delta: None,
             discrete_scroll_delta: None,
@@ -2531,6 +2549,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.mouse_location = None;
                     state.button_pressed = None;
                     state.cursor_hidden_window = None;
+                    // A scroll or coast left running would land on whatever window the pointer enters next.
+                    state.finger_scroll = None;
+                    state.coast = None;
 
                     drop(state);
                     focused_window.handle_input(input);
@@ -2599,6 +2620,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 // Record presses only. Requests referencing this serial (popup grabs,
                 // interactive moves) are declined when given a release serial.
                 if button_state == wl_pointer::ButtonState::Pressed {
+                    // A click ends a coast, as on macOS.
+                    state.coast = None;
                     let focused_surface = state
                         .mouse_focused_window
                         .as_ref()
@@ -2693,12 +2716,20 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 state.axis_source = axis_source;
             }
             wl_pointer::Event::Axis {
+                time,
                 axis: WEnum::Value(axis),
                 value,
-                ..
             } => {
                 if state.axis_source == AxisSource::Wheel {
                     return;
+                }
+                // A new scroll catches a coast, as fingers on the touchpad do on macOS.
+                state.coast = None;
+                if state.axis_source == AxisSource::Finger {
+                    state
+                        .finger_scroll
+                        .get_or_insert_with(|| FingerScroll::new(time))
+                        .axis(time);
                 }
                 let axis = if state.modifiers.shift {
                     wl_pointer::Axis::HorizontalScroll
@@ -2725,10 +2756,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => unreachable!(),
                 }
             }
+            wl_pointer::Event::AxisStop { time, .. } => {
+                if let Some(finger_scroll) = state.finger_scroll.as_mut() {
+                    finger_scroll.stop(time);
+                    state.scroll_event_received = true;
+                }
+            }
             wl_pointer::Event::AxisDiscrete {
                 axis: WEnum::Value(axis),
                 discrete,
             } => {
+                state.coast = None;
                 state.scroll_event_received = true;
                 let axis = if state.modifiers.shift {
                     wl_pointer::Axis::HorizontalScroll
@@ -2756,6 +2794,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 axis: WEnum::Value(axis),
                 value120,
             } => {
+                state.coast = None;
                 state.scroll_event_received = true;
                 let axis = if state.modifiers.shift {
                     wl_pointer::Axis::HorizontalScroll
@@ -2785,35 +2824,124 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.scroll_event_received = false;
                     let continuous = state.continuous_scroll_delta.take();
                     let discrete = state.discrete_scroll_delta.take();
-                    if let Some(continuous) = continuous {
-                        if let Some(window) = state.mouse_focused_window.clone() {
-                            let input = PlatformInput::Scroll(ScrollEvent {
-                                position: state.mouse_location.unwrap(),
-                                delta: ScrollDelta::Pixels(continuous),
-                                modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
-                                source: ScrollSource::Pointer,
-                            });
-                            drop(state);
-                            window.handle_input(input);
-                        }
-                    } else if let Some(discrete) = discrete
-                        && let Some(window) = state.mouse_focused_window.clone()
-                    {
-                        let input = PlatformInput::Scroll(ScrollEvent {
-                            position: state.mouse_location.unwrap(),
-                            delta: ScrollDelta::Lines(discrete),
-                            modifiers: state.modifiers,
-                            touch_phase: TouchPhase::Moved,
+                    let (Some(window), Some(position)) =
+                        (state.mouse_focused_window.clone(), state.mouse_location)
+                    else {
+                        state.finger_scroll = None;
+                        return;
+                    };
+                    let modifiers = state.modifiers;
+                    let scroll = |delta, touch_phase| {
+                        PlatformInput::Scroll(ScrollEvent {
+                            position,
+                            delta,
+                            modifiers,
+                            touch_phase,
                             source: ScrollSource::Pointer,
-                        });
-                        drop(state);
+                        })
+                    };
+                    let mut inputs = SmallVec::<[PlatformInput; 2]>::new();
+                    if let Some(continuous) = continuous {
+                        let touch_phase = state
+                            .finger_scroll
+                            .as_mut()
+                            .map_or(TouchPhase::Moved, |finger| finger.step(continuous));
+                        inputs.push(scroll(ScrollDelta::Pixels(continuous), touch_phase));
+                    } else if let Some(discrete) = discrete {
+                        inputs.push(scroll(ScrollDelta::Lines(discrete), TouchPhase::Moved));
+                    }
+                    if let Some(finger_scroll) = state
+                        .finger_scroll
+                        .take_if(|finger_scroll| finger_scroll.is_stopped())
+                    {
+                        let (started, fling) =
+                            finger_scroll.finish(&GestureTuning::default(), Instant::now());
+                        if started {
+                            inputs.push(scroll(
+                                ScrollDelta::Pixels(Point::default()),
+                                TouchPhase::Ended,
+                            ));
+                        }
+                        if let Some(fling) = fling {
+                            start_coast(this, &mut state, fling, &window, position, modifiers);
+                        }
+                    }
+                    drop(state);
+                    for input in inputs {
                         window.handle_input(input);
                     }
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// A fling coasting on after the fingers left the touchpad, at the position the scroll was in.
+struct Coast {
+    id: u64,
+    fling: ScrollFling,
+    window: WaylandWindowStatePtr,
+    position: Point<Pixels>,
+    modifiers: Modifiers,
+}
+
+fn start_coast(
+    this: &WaylandClientStatePtr,
+    state: &mut WaylandClientState,
+    fling: ScrollFling,
+    window: &WaylandWindowStatePtr,
+    position: Point<Pixels>,
+    modifiers: Modifiers,
+) {
+    state.coasts_started += 1;
+    let id = state.coasts_started;
+    state.coast = Some(Coast {
+        id,
+        fling,
+        window: window.clone(),
+        position,
+        modifiers,
+    });
+    let this = this.clone();
+    let tick = move |_, _: &mut (), _: &mut ()| {
+        let Some(client) = this.0.upgrade() else {
+            return TimeoutAction::Drop;
+        };
+        let mut state = client.borrow_mut();
+        let Some(coast) = state.coast.as_mut().filter(|coast| coast.id == id) else {
+            return TimeoutAction::Drop;
+        };
+        let (delta, done) = coast.fling.step(Instant::now());
+        let input = PlatformInput::Scroll(ScrollEvent {
+            position: coast.position,
+            delta: ScrollDelta::Pixels(delta),
+            modifiers: coast.modifiers,
+            touch_phase: if done {
+                TouchPhase::Ended
+            } else {
+                TouchPhase::Moved
+            },
+            source: ScrollSource::Pointer,
+        });
+        let window = coast.window.clone();
+        if done {
+            state.coast = None;
+        }
+        drop(state);
+        window.handle_input(input);
+        if done {
+            TimeoutAction::Drop
+        } else {
+            TimeoutAction::ToDuration(COAST_TICK)
+        }
+    };
+    if let Err(error) = state
+        .loop_handle
+        .insert_source(Timer::from_duration(COAST_TICK), tick)
+    {
+        log::error!("failed to start a kinetic scroll: {error}");
+        state.coast = None;
     }
 }
 

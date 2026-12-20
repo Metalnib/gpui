@@ -1093,6 +1093,78 @@ impl VelocityTracker {
     }
 }
 
+/// The velocity of a scroll a platform reports as deltas, for platforms whose input ends a
+/// finger scroll without animating its fling (Wayland touchpads); [`ScrollFling`] coasts it.
+#[derive(Default)]
+pub struct ScrollVelocity {
+    tracker: VelocityTracker,
+    travelled: Point<Pixels>,
+}
+
+impl ScrollVelocity {
+    /// Adds one scroll step that arrived at `time`.
+    pub fn push(&mut self, time: Instant, delta: Point<Pixels>) {
+        self.travelled = self.travelled + delta;
+        self.tracker.push(time, self.travelled);
+    }
+
+    /// The velocity in pixels per second when the scroll ended at `now`: zero if the fingers
+    /// rested before lifting, as a pause before a release means no fling.
+    pub fn velocity_at(&self, now: Instant) -> Point<f32> {
+        let rested = self.tracker.latest_sample_time().is_none_or(|latest| {
+            now.saturating_duration_since(latest) > VELOCITY_ASSUME_STOPPED_GAP
+        });
+        if rested {
+            Point::default()
+        } else {
+            self.tracker.velocity()
+        }
+    }
+}
+
+/// The coast after a fling the platform doesn't animate, on GPUI's scroll physics: each step
+/// evaluates the closed-form curve, so the coast is independent of how often it is stepped.
+pub struct ScrollFling {
+    physics: ScrollPhysics,
+    direction: Point<f32>,
+    speed: f32,
+    started_at: Instant,
+    duration: Duration,
+    emitted_distance: f32,
+}
+
+impl ScrollFling {
+    /// A coast at `velocity`, in pixels per second, from `now`; `None` below the tuning's
+    /// minimum fling velocity, or for a velocity that isn't finite.
+    pub fn new(velocity: Point<f32>, tuning: &GestureTuning, now: Instant) -> Option<Self> {
+        let speed = (velocity.x.powi(2) + velocity.y.powi(2)).sqrt();
+        if !speed.is_finite() || speed < tuning.min_fling_velocity {
+            return None;
+        }
+        let direction = point(velocity.x / speed, velocity.y / speed);
+        let speed = speed.min(MAX_FLING_VELOCITY);
+        let duration = tuning.scroll_physics.fling_duration(speed);
+        (!duration.is_zero()).then_some(Self {
+            physics: tuning.scroll_physics,
+            direction,
+            speed,
+            started_at: now,
+            duration,
+            emitted_distance: 0.,
+        })
+    }
+
+    /// The step to scroll by at `now`, and whether the coast ends with it.
+    pub fn step(&mut self, now: Instant) -> (Point<Pixels>, bool) {
+        let elapsed = now.saturating_duration_since(self.started_at);
+        let distance = self.physics.fling_distance(self.speed, elapsed);
+        let step = (distance - self.emitted_distance).max(0.);
+        self.emitted_distance = self.emitted_distance.max(distance);
+        let delta = point(px(self.direction.x * step), px(self.direction.y * step));
+        (delta, elapsed >= self.duration)
+    }
+}
+
 /// Least-squares fit of `value = a0 + a1·t + a2·t²` returning `a1`: the
 /// fitted curve's velocity at `t = 0`, which callers place at the newest
 /// sample. `None` when the samples are too degenerate to fit (all
