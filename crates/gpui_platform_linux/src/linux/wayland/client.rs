@@ -23,7 +23,6 @@ use calloop_wayland_source::WaylandSource;
 use filedescriptor::Pipe;
 use gpui_util::{ResultExt as _, collections::FxHashMap};
 use http_client::Url;
-use smallvec::SmallVec;
 use wayland_backend::client::ObjectId;
 use wayland_backend::protocol::WEnum;
 use wayland_client::event_created_child;
@@ -88,6 +87,7 @@ use super::{
     window::WaylandWindowStatePtr,
 };
 
+use crate::linux::drop_content::DropContent;
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, ImeInput, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT,
     SCROLL_LINES, capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
@@ -95,7 +95,9 @@ use crate::linux::{
     modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_with_timeout,
     reveal_path_internal,
     wayland::{
-        clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
+        clipboard::{
+            ALLOWED_TEXT_MIME_TYPES, Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES,
+        },
         cursor::Cursor,
         serial::{ActivationContext, Serial, SerialKind, SerialTracker},
         to_shape,
@@ -498,7 +500,7 @@ where
         data_offer: DataOffer,
         window: Window,
         position: Point<Pixels>,
-        paths: gpui::ExternalPaths,
+        entered: FileDropEvent,
     ) -> Option<(Window, PlatformInput)> {
         if !self.is_uri_read_current(generation) {
             data_offer.destroy();
@@ -508,10 +510,7 @@ where
         self.data_offer = Some(data_offer);
         self.window = Some(window.clone());
         self.position = position;
-        Some((
-            window,
-            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
-        ))
+        Some((window, PlatformInput::FileDrop(entered)))
     }
 }
 
@@ -525,6 +524,21 @@ pub(crate) struct ExternalDrag {
     source: wl_data_source::WlDataSource,
     bytes: Vec<u8>,
     window: WaylandWindowStatePtr,
+}
+
+/// The type a drag is read as: a URI list (files or links) first, then UTF-8 text for a window that takes text.
+fn drag_mime_type(offered: &[String], accepts_text: bool) -> Option<&'static str> {
+    let offers = |mime_type: &str| offered.iter().any(|offered| offered == mime_type);
+    if offers(FILE_LIST_MIME_TYPE) {
+        return Some(FILE_LIST_MIME_TYPE);
+    }
+    accepts_text
+        .then(|| {
+            ALLOWED_TEXT_MIME_TYPES
+                .into_iter()
+                .find(|mime_type| offers(mime_type))
+        })
+        .flatten()
 }
 
 fn file_uri_list(paths: &FileDragPaths) -> String {
@@ -2971,13 +2985,25 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     let Some(drag_window) = get_window(&mut state, &surface.id()) else {
                         return;
                     };
+                    let accepts_text = drag_window.accepts_text_drops();
+                    let mime_type = state
+                        .data_offers
+                        .iter()
+                        .find(|offer| offer.inner.id() == data_offer.id())
+                        .and_then(|offer| drag_mime_type(offer.mime_types(), accepts_text));
+                    // With this enter's serial; a URI list stays accepted until its read turns out undroppable.
+                    data_offer.accept(serial, mime_type.map(str::to_owned));
+                    let Some(mime_type) = mime_type else {
+                        return;
+                    };
+                    let uri_list = mime_type == FILE_LIST_MIME_TYPE;
                     let uri_read_generation = state.drag.begin_uri_read();
 
                     const ACTIONS: DndAction = DndAction::Copy;
                     data_offer.set_actions(ACTIONS, ACTIONS);
 
                     let pipe = Pipe::new().unwrap();
-                    data_offer.receive(FILE_LIST_MIME_TYPE.to_string(), unsafe {
+                    data_offer.receive(mime_type.to_string(), unsafe {
                         BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
                     });
                     let fd = pipe.read;
@@ -2988,11 +3014,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         .borrow()
                         .foreground_executor
                         .background_executor();
-                    let read_task = executor.spawn(async {
-                        let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
-                        let text = String::from_utf8(buffer)?;
-                        anyhow::Ok(text)
-                    });
+                    let read_task =
+                        executor.spawn(async { read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) });
 
                     let this = this.clone();
                     state
@@ -3001,32 +3024,22 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         .foreground_executor
                         .clone()
                         .spawn(async move {
-                            let file_list = match read_task.await {
-                                Ok(list) => list,
+                            let data = match read_task.await {
+                                Ok(data) => data,
                                 Err(err) => {
                                     log::error!("error reading drag and drop pipe: {err:?}");
                                     return;
                                 }
                             };
 
-                            let paths: SmallVec<[_; 2]> = file_list
-                                .lines()
-                                .filter_map(|path| Url::parse(path).log_err())
-                                .filter_map(|url| match url.to_file_path() {
-                                    Ok(url) => Some(url),
-                                    Err(()) => {
-                                        log::error!("Failed turn {url:?} into a file path");
-                                        None
-                                    }
-                                })
-                                .collect();
                             let position = Point::new(x.into(), y.into());
-
-                            // Prevent dropping text from other programs.
-                            if paths.is_empty() {
+                            let content = DropContent::read(&data, uri_list, accepts_text);
+                            // Nothing droppable: the window hears nothing of the drag.
+                            let Some(entered) = content.entered(position) else {
+                                data_offer.accept(serial, None);
                                 data_offer.destroy();
                                 return;
-                            }
+                            };
                             let Some(client) = this.0.upgrade() else {
                                 data_offer.destroy();
                                 return;
@@ -3037,7 +3050,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 data_offer,
                                 drag_window,
                                 position,
-                                gpui::ExternalPaths(paths),
+                                entered,
                             );
 
                             drop(state);
@@ -3095,14 +3108,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
         let mut state = client.borrow_mut();
 
         if let wl_data_offer::Event::Offer { mime_type } = event {
-            // Drag and drop
-            if mime_type == FILE_LIST_MIME_TYPE {
-                let serial = state.serial_tracker.get(SerialKind::DataDevice);
-                let mime_type = mime_type.clone();
-                data_offer.accept(serial.as_raw(), Some(mime_type));
-            }
-
-            // Clipboard
+            // Drag and drop offers are accepted in `Enter`, once the window and its serial are known.
             if let Some(offer) = state
                 .data_offers
                 .iter_mut()
@@ -3272,6 +3278,8 @@ impl Dispatch<XdgDialogV1, ()> for WaylandClientStatePtr {
 mod tests {
     use std::{cell::Cell, fs::OpenOptions, io::Write as _};
 
+    use smallvec::SmallVec;
+
     use super::*;
 
     #[test]
@@ -3415,8 +3423,30 @@ mod tests {
             data_offer,
             window,
             Point::default(),
-            gpui::ExternalPaths(SmallVec::from_vec(vec![PathBuf::from("/tmp/file")])),
+            FileDropEvent::Entered {
+                position: Point::default(),
+                paths: gpui::ExternalPaths(SmallVec::from_vec(vec![PathBuf::from("/tmp/file")])),
+            },
         )
+    }
+
+    #[test]
+    fn a_drag_is_read_as_a_uri_list_first_and_as_text_only_where_text_is_accepted() {
+        let offered = |types: &[&str]| types.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let browser_link = offered(&["text/x-moz-url", "text/uri-list", "UTF8_STRING"]);
+        for accepts_text in [false, true] {
+            assert_eq!(
+                drag_mime_type(&browser_link, accepts_text),
+                Some(FILE_LIST_MIME_TYPE)
+            );
+        }
+        let selection = offered(&["text/plain", "UTF8_STRING", "text/plain;charset=utf-8"]);
+        assert_eq!(drag_mime_type(&selection, false), None);
+        assert_eq!(
+            drag_mime_type(&selection, true),
+            Some("text/plain;charset=utf-8")
+        );
+        assert_eq!(drag_mime_type(&offered(&["image/png"]), true), None);
     }
 
     fn record_entered(
