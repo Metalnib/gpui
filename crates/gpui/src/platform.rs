@@ -532,11 +532,11 @@ pub trait Platform: 'static {
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
     /// Registers the answer to a quit the system starts (macOS: Dock Quit, logout, shutdown; Windows: sign-out,
-    /// shutdown).
+    /// shutdown; Linux: a logout or shutdown, through the XDG Inhibit portal).
     fn on_quit_request(&self, _callback: Box<dyn FnMut() -> QuitReply>) {}
     /// Delivers the answer to a [`QuitReply::Later`]; does nothing while none is outstanding.
     fn reply_to_quit_request(&self, _quit: bool) {}
-    /// The text the system lists next to the app while a refused quit holds a sign-out or shutdown (Windows only).
+    /// The text the system lists next to the app while a refused quit holds a sign-out or shutdown (Windows, Linux).
     fn set_quit_request_reason(&self, _reason: SharedString) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
