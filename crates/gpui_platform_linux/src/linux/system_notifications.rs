@@ -2,8 +2,10 @@
 //! `notify-rust`.
 
 use gpui_util::collections::FxHashMap;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -48,7 +50,6 @@ impl SystemNotificationState {
         }
         builder
             .summary(&notification.title)
-            .body(&notification.body)
             .action(DEFAULT_ACTION, DEFAULT_ACTION);
         if let Some(sound) = &notification.sound {
             builder.sound_name(sound);
@@ -59,7 +60,8 @@ impl SystemNotificationState {
             builder.action(&transport_id, &action.label);
             action_ids.insert(transport_id, action.id.clone());
         }
-        let built = builder.finalize();
+        let mut built = builder.finalize();
+        let body = notification.body.clone();
 
         let sender = self.response_sender.clone();
         let tag = notification.tag.clone();
@@ -69,6 +71,7 @@ impl SystemNotificationState {
             .dedicated()
             .name("system-notification")
             .spawn(move |_| async move {
+                built.body(&notification_body(&body, server_reads_markup()));
                 match built.show() {
                 Ok(handle) => handle.wait_for_action(|action| {
                     let action_id = match action {
@@ -128,6 +131,38 @@ impl SystemNotificationState {
     }
 }
 
+/// Whether the notification server reads bodies as markup; asked once, since the answer blocks on the bus.
+fn server_reads_markup() -> bool {
+    static BODY_MARKUP: OnceLock<bool> = OnceLock::new();
+    *BODY_MARKUP.get_or_init(|| match notify_rust::get_capabilities() {
+        Ok(capabilities) => capabilities
+            .iter()
+            .any(|capability| capability == "body-markup"),
+        Err(error) => {
+            // Unknown: escaping at worst shows `&amp;`, while unescaped text can lose the rest of the body.
+            log::warn!("failed to read the notification server's capabilities: {error}");
+            true
+        }
+    })
+}
+
+/// The body as the server must receive it: a server that reads markup hides text after a bare `<` or `&`.
+fn notification_body(body: &str, server_reads_markup: bool) -> Cow<'_, str> {
+    if !server_reads_markup || !body.contains(['&', '<', '>']) {
+        return Cow::Borrowed(body);
+    }
+    let mut escaped = String::with_capacity(body.len() + 8);
+    for character in body.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            other => escaped.push(other),
+        }
+    }
+    Cow::Owned(escaped)
+}
+
 fn response_action_id(
     transport_id: &str,
     action_ids: &FxHashMap<String, SharedString>,
@@ -160,5 +195,18 @@ mod tests {
             Some(Some("__closed".into()))
         );
         assert_eq!(response_action_id("unknown", &action_ids), None);
+    }
+
+    #[test]
+    fn a_body_is_escaped_only_for_a_server_that_reads_markup() {
+        assert_eq!(
+            notification_body("a < b & c > d", true),
+            "a &lt; b &amp; c &gt; d"
+        );
+        assert_eq!(notification_body("a < b & c", false), "a < b & c");
+        assert!(matches!(
+            notification_body("Ubuntu 24.04", true),
+            Cow::Borrowed(_)
+        ));
     }
 }
