@@ -323,6 +323,10 @@ pub(crate) struct X11WindowState {
     /// Mirrors `WindowRef::is_mapped` so `set_bounds` only sends EWMH
     /// `_NET_MOVERESIZE_WINDOW` messages while the window manager manages it.
     is_mapped: bool,
+    /// Withdrawn by `hide`, until `show` maps the window again.
+    withdrawn: bool,
+    /// The `_NET_WM_STATE` atoms `hide` saw, set again before `show` maps the window.
+    shown_state: Vec<xproto::Atom>,
     hovered: bool,
     redraw_requested: bool,
     client_side_decorations_supported: bool,
@@ -875,6 +879,8 @@ impl X11WindowState {
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
                 is_mapped: false,
+                withdrawn: false,
+                shown_state: Vec::new(),
                 hovered: false,
                 redraw_requested: false,
                 appearance,
@@ -1664,6 +1670,78 @@ impl PlatformWindow for X11Window {
             )
             .log_err();
         xcb_flush(&self.0.xcb);
+    }
+
+    fn hide(&self) {
+        let root = {
+            let mut state = self.0.state.borrow_mut();
+            if std::mem::replace(&mut state.withdrawn, true) {
+                return;
+            }
+            let atoms = state.atoms;
+            state.shown_state = [
+                (
+                    state.wm_state.maximized_vertical,
+                    atoms._NET_WM_STATE_MAXIMIZED_VERT,
+                ),
+                (
+                    state.wm_state.maximized_horizontal,
+                    atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+                ),
+                (state.wm_state.fullscreen, atoms._NET_WM_STATE_FULLSCREEN),
+            ]
+            .into_iter()
+            .filter_map(|(set, atom)| set.then_some(atom))
+            .collect();
+            state.x_root_window
+        };
+        self.0.xcb.unmap_window(self.0.x_window).log_err();
+        // ICCCM 4.1.4: the synthetic UnmapNotify tells a reparenting window manager to withdraw the window.
+        let withdraw = xproto::UnmapNotifyEvent {
+            response_type: xproto::UNMAP_NOTIFY_EVENT,
+            sequence: 0,
+            event: root,
+            window: self.0.x_window,
+            from_configure: false,
+        };
+        self.0
+            .xcb
+            .send_event(
+                false,
+                root,
+                xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+                withdraw,
+            )
+            .log_err();
+        xcb_flush(&self.0.xcb);
+    }
+
+    fn show(&self) {
+        let (shown_state, net_wm_state) = {
+            let mut state = self.0.state.borrow_mut();
+            if !std::mem::replace(&mut state.withdrawn, false) {
+                return;
+            }
+            (
+                std::mem::take(&mut state.shown_state),
+                state.atoms._NET_WM_STATE,
+            )
+        };
+        if !shown_state.is_empty() {
+            // EWMH: the window manager drops _NET_WM_STATE on withdrawal and reads it again on map.
+            self.0
+                .xcb
+                .change_property32(
+                    xproto::PropMode::APPEND,
+                    self.0.x_window,
+                    net_wm_state,
+                    xproto::AtomEnum::ATOM,
+                    &shown_state,
+                )
+                .log_err();
+        }
+        self.0.xcb.map_window(self.0.x_window).log_err();
+        self.activate();
     }
 
     fn request_attention(&self) {
