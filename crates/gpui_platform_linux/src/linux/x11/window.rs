@@ -247,7 +247,7 @@ struct RawWindow {
     visual_id: u32,
 }
 
-// Safety: The raw pointers in RawWindow point to X11 connection
+// Safety: The raw pointers in RawWindow point to the renderer's X11 connection
 // which is valid for the window's lifetime. These are used only for
 // passing to wgpu which needs Send+Sync for surface creation.
 unsafe impl Send for RawWindow {}
@@ -364,6 +364,7 @@ pub(crate) struct X11WindowStatePtr {
     pub(super) state: Rc<RefCell<X11WindowState>>,
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
     xcb: Rc<XCBConnection>,
+    renderer_connection: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
     pub(crate) frame_demand: Rc<FrameDemand>,
 }
@@ -536,6 +537,7 @@ impl X11WindowState {
         compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
+        renderer_connection: &Rc<XCBConnection>,
         client_side_decorations_supported: bool,
         net_moveresize_supported_by_screen: &[bool],
         x_main_screen_index: usize,
@@ -821,7 +823,7 @@ impl X11WindowState {
             let mut renderer = {
                 let raw_window = RawWindow {
                     connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
-                        xcb,
+                        &**renderer_connection,
                     ) as *mut _,
                     screen_id: x_screen_index,
                     window_id: x_window,
@@ -991,6 +993,7 @@ impl X11Window {
         compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
+        renderer_connection: &Rc<XCBConnection>,
         client_side_decorations_supported: bool,
         net_moveresize_supported_by_screen: &[bool],
         x_main_screen_index: usize,
@@ -1011,6 +1014,7 @@ impl X11Window {
                 compositor_gpu,
                 params,
                 xcb,
+                renderer_connection,
                 client_side_decorations_supported,
                 net_moveresize_supported_by_screen,
                 x_main_screen_index,
@@ -1024,6 +1028,7 @@ impl X11Window {
             )?)),
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),
+            renderer_connection: renderer_connection.clone(),
             x_window,
             frame_demand: Rc::new(FrameDemand::default()),
         };
@@ -2008,7 +2013,7 @@ impl PlatformWindow for X11Window {
         if renderer.device_lost() {
             let raw_window = RawWindow {
                 connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
-                    &*self.0.xcb,
+                    &*self.0.renderer_connection,
                 ) as *mut _,
                 screen_id: inner.x_screen_index,
                 window_id: self.0.x_window,
