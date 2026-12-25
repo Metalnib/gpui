@@ -45,7 +45,7 @@ impl Render for SystemNotificationExample {
                             cx.show_system_notification(SystemNotification {
                                 tag: NOTIFICATION_TAG.into(),
                                 title: format!("Example notification {revision}").into(),
-                                body: "This notification was posted by the GPUI example.".into(),
+                                body: "Shown as written: <b>, &amp; and <tag at the end".into(),
                                 actions: vec![
                                     SystemNotificationAction {
                                         id: "open".into(),
