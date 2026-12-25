@@ -479,7 +479,6 @@ impl WgpuContext {
         ))
     }
 
-    /// Creates an instance with the Vulkan and GL backends, or with those `WGPU_BACKEND` names.
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
         Self::instance_with_backends(
@@ -488,8 +487,6 @@ impl WgpuContext {
         )
     }
 
-    /// Creates an instance with exactly these backends. Its flags and backend options follow wgpu's
-    /// environment variables, such as `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`.
     #[cfg(not(target_family = "wasm"))]
     fn instance_with_backends(
         display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
@@ -513,15 +510,15 @@ impl WgpuContext {
     /// adapter that selection on a `VULKAN | GL` instance would have picked:
     ///
     /// - `GPUI_DEVICE_ID` isn't set, because it can name an adapter only the GL backend lists.
-    /// - `WGPU_BACKEND` names no backend, because otherwise selection is among those it names.
+    /// - `WGPU_BACKEND` isn't set, because it can exclude Vulkan.
     /// - The adapter is a discrete, integrated or "other" GPU. [`Self::sort_adapters`] ranks
     ///   those ahead of or level with a GL adapter, but ranks a virtual GPU behind GL's "other".
     /// - The adapter is the compositor's GPU, when the compositor's GPU is known. GL adapters
     ///   report no device ID, so they never match it.
     ///
-    /// Otherwise it creates an instance with the backends `WGPU_BACKEND` names, or the
-    /// `VULKAN | GL` one. `create_surface` creates the window's surface on the instance it is
-    /// given, since a surface can only be used with the instance that created it.
+    /// Otherwise it drops that instance and creates the `VULKAN | GL` one. `create_surface`
+    /// creates the window's surface on the instance it is given, since a surface can only be
+    /// used with the instance that created it.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn new_with_surface<W>(
         window: &W,
@@ -902,12 +899,10 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
     u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
 }
 
-/// The backends native instances can use.
 #[cfg(not(target_family = "wasm"))]
 const NATIVE_BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN.union(wgpu::Backends::GL);
 
-/// The [`NATIVE_BACKENDS`] that `WGPU_BACKEND`, as wgpu parsed it, names. If it names none, it
-/// counts as unset, because an instance without backends can't open a window.
+/// An instance without backends can't open a window, so naming none of ours counts as unset.
 #[cfg(not(target_family = "wasm"))]
 fn named_backends(from_env: Option<wgpu::Backends>) -> Option<wgpu::Backends> {
     let backends = from_env? & NATIVE_BACKENDS;
