@@ -48,9 +48,8 @@ impl SystemNotificationState {
         let sender = self.response_sender.clone();
         let tag = notification.tag;
         let body = notification.body;
-        // `server_reads_markup` and `show` connect to the session bus and
-        // `wait_for_action` blocks until the notification closes, so they all
-        // run off the UI thread.
+        // `show` connects to the session bus and `wait_for_action` blocks
+        // until the notification closes, so both run off the UI thread.
         executor
             .dedicated()
             .name("system-notification")
@@ -142,15 +141,13 @@ fn build_notification(
     (builder.finalize(), action_ids)
 }
 
-/// Whether the notification server reads bodies as markup.
 fn server_reads_markup() -> bool {
     match notify_rust::get_capabilities() {
         Ok(capabilities) => capabilities
             .iter()
             .any(|capability| capability == "body-markup"),
         Err(error) => {
-            // Escaping for a plain-text server shows `&lt;`, but not escaping
-            // for one that reads markup can lose the text after a `<`.
+            // Showing `&lt;` is better than losing the text after a `<`.
             log::warn!("failed to read the notification server's capabilities: {error}");
             true
         }
@@ -158,7 +155,7 @@ fn server_reads_markup() -> bool {
 }
 
 fn escape_markup(text: &str) -> String {
-    // `&` goes first, or it would escape the other two again.
+    // `&` first, or it would escape the other two again.
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
